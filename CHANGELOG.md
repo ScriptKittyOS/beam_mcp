@@ -11,6 +11,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed: patched OTP floors, and a second validated FIPS provider in CI (instruments; no public entry)
+
+- `tools/otp-floors` moves every line to the releases of 2026-11-24: 27.3.4.20, 28.5.0.9 and
+  29.1.3. They fix ten EEF CNA advisories, five of them in the runtime itself
+  (CVE-2026-115747, CVE-2026-116293, CVE-2026-117642, CVE-2026-120961, CVE-2026-125658), and
+  CVE-2026-124286, a critical TLS 1.2 client defect (servers are not affected; a host's node is
+  a client wherever it calls out). The box leg, the flake hunt and the FIPS leg run 28.5.0.9.
+- The FIPS leg runs twice on each architecture: with OpenSSL FIPS provider 3.5.9 (CMVP #5586,
+  which approves ML-DSA-44/65/87) and with 3.1.2 (CMVP #4985), both over OpenSSL 3.5.9's
+  libcrypto. Before any test, the same VM checks that ML-DSA-87 signs and verifies under 3.5.9
+  and is refused under 3.1.2. This package signs nothing, but a signer behind
+  `BeamMCP.Signer` runs in the same VM, and the row records what each provider gives it.
+- Fixed: the FIPS leg's negative control could not fail. It asked `crypto:info_fips()` without
+  starting the `crypto` application, so FIPS mode was never requested and the check failed
+  whether or not a provider was configured. It now starts the application, and it requires the
+  failure OTP documents (the `crypto` NIF refusing to load). FIPS mode itself was always
+  checked by the positive assertion before it.
+- `docs/fips.md` names both providers, their certificates and what neither validates: no
+  OpenSSL FIPS provider is validated for Linux on aarch64 today.
+
 ### Added: a weekly advisory watch on main (instruments; no public entry)
 
 - `.github/workflows/advisory-watch.yml` reads the lock on `main` every Monday, and by hand,

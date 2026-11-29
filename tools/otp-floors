@@ -1,8 +1,17 @@
-# The lowest patched release of each Erlang/OTP line this project runs on: CVE-2026-55737
-# (heap corruption in binary_to_term/1 decoding LARGE_TUPLE_EXT) is fixed in 27.3.4.15,
-# 28.5.0.4 and 29.0.4 (https://www.erlang.org/patches/otp-28.5.0.4). tools/otp_floor.sh
+# The lowest patched release of each Erlang/OTP line this project runs on. tools/otp_floor.sh
 # refuses a runtime below its line's floor. A line here moves only to a later patch.
+#
+# 2026-11-24 (OTP 27.3.4.20, 28.5.0.9, 29.1.3): ten EEF CNA advisories, read at
+# https://cna.erlef.org/cves/<id>.html. Nine are fixed in exactly these three releases:
+# CVE-2026-115747, -116293, -117642, -120961, -125658 (erts), -116225 (snmp), -116295 and
+# -116382 (inets), -119443 (xmerl). CVE-2026-124286 (ssl, critical) is a TLS 1.2 / DTLS 1.2
+# client defect ("Servers are not affected"), fixed in 27.3.4.14, 28.5.0.9 and 29.0.3. A host
+# serving beam_mcp is still a client wherever its node calls out, and five of the nine are in
+# the runtime itself, so every line moves.
+#
+# Before (2026-10-19): CVE-2026-55737 (heap corruption in binary_to_term/1 decoding
+# LARGE_TUPLE_EXT), fixed in 27.3.4.15, 28.5.0.4 and 29.0.4; the floors above cover it.
 # major  floor
-27       27.3.4.15
-28       28.5.0.4
-29       29.0.4
+27       27.3.4.20
+28       28.5.0.9
+29       29.1.3
