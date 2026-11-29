@@ -137,7 +137,7 @@ defmodule BeamMCP.ReadmeClaimsTest do
 
   describe "the dependency requirement the README hands a consumer" do
     test "it does not span the wire break this release documents" do
-      requirement = "~> 0.10.0"
+      requirement = "~> 0.11.0"
       claims("{:beam_mcp, \"#{requirement}\"}")
 
       version = Mix.Project.config()[:version]
@@ -145,20 +145,24 @@ defmodule BeamMCP.ReadmeClaimsTest do
       assert Version.match?(version, requirement),
              "the README's requirement must admit the version being shipped"
 
+      refute Version.match?("0.10.1", requirement),
+             "0.10.1 is on the far side of the breaks 0.11.0 documented: a dispatch that " <>
+               "matched its third argument exactly, or a verifier that pins schema_version 3, " <>
+               "carried across them by a routine deps.update would fail, or read the new bytes " <>
+               "as malformed, which is what the minor bump was chosen to prevent."
+
       refute Version.match?("0.9.0", requirement),
-             "0.9.0 is the minor before this one; 0.10.0 is a quiet minor that moved no public " <>
-               "entry, and the pin still stops at the current minor by the 0.x rule -- the next " <>
-               "minor is where the next documented break can be."
+             "0.9.0 is two minors back; 0.10.0 was a quiet minor that moved no public entry."
 
       refute Version.match?("0.8.0", requirement),
-             "0.8.0 is two minors back; 0.9.0 added the :server seam and the scheme beside " <>
+             "0.8.0 is three minors back; 0.9.0 added the :server seam and the scheme beside " <>
                "the signature and broke nothing."
 
       refute Version.match?("0.7.0", requirement),
-             "0.7.0 is three minors back; 0.8.0 was a quiet minor that moved no public entry."
+             "0.7.0 is four minors back; 0.8.0 was a quiet minor that moved no public entry."
 
       refute Version.match?("0.6.0", requirement),
-             "0.6.0 is four minors back; 0.7.0 added the signer seam and broke nothing."
+             "0.6.0 is five minors back; 0.7.0 added the signer seam and broke nothing."
 
       refute Version.match?("0.5.0", requirement),
              "0.5.0 is on the far side of the break 0.6.0 documented in the exported " <>

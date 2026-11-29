@@ -13,8 +13,8 @@ says **BREAKING**, which the census requires.
 
 ## The rule for `0.x`
 
-Breaks land at the **minor** position and nowhere else. Pin `~> 0.10.0` (the current minor,
-three numbers), not `~> 0.10`: the tighter pin stops at the next minor, which is where the
+Breaks land at the **minor** position and nowhere else. Pin `~> 0.11.0` (the current minor,
+three numbers), not `~> 0.11`: the tighter pin stops at the next minor, which is where the
 next documented break can be, so a routine `mix deps.update` never carries you across one.
 To move a minor: read the release's rows below and their CHANGELOG entries, apply each "how
 to tell" sentence to your host, then raise the pin.
@@ -29,6 +29,7 @@ to tell" sentence to your host, then raise the pin.
 | `0.5.0` | the wire, the exported bytes, the host contract | "Changed (BREAKING): the request `_meta` …", "Changed (BREAKING): the sign vocabulary …", and the structs requirement under the "Added: the resources primitive" and "Added: the prompts primitive" entries | a request's `_meta` is read at `params._meta` and refused at the top level; the sign vocabulary renames the one sign the package writes and `schema_version` becomes `2`; a catalog's `resources` and `prompts` lists must hold the package's structs |
 | `0.6.0` | the exported bytes | "Changed (BREAKING, the exported bytes): the canonical envelope names its algorithm; `schema_version` 3 …" | a verifier that pins `schema_version: 2` or hashes without reading the algorithm must be updated (`docs/connectome-canonical.md`, "Versions") |
 | `0.9.0` | nothing breaks: two additions placed at the minor by policy | "Added: the server seam, `:server` on both transports, a module above the core" and "Added: the scheme beside the signature, `scheme:` and `key_id:` in `signature/3`'s return" | a host that passes no `:server` and reads no `scheme:` changes nothing; a host putting a wrapper above the core passes its module under `:server` (`@behaviour BeamMCP.Server`; HTTP reaches `new/1` and `handle_message/2`, stdio those and `shutdown?/1`); a host matching `signature/3`'s return exactly reads five members now, the two new ones `nil` unless it passed them |
+| `0.11.0` | the host contract, the exported bytes | "Changed (BREAKING, the host contract): the request's context reaches dispatch under `:mcp`" and "Changed (BREAKING, the exported bytes): `schema_version` 4 and the `resource_template` node kind" | rename any `:mcp` key in your `dispatch_opts`, and match or fetch the keys your dispatch reads rather than its whole third argument; a verifier that pins `schema_version` `3`, or matches a node's kind exhaustively, accepts `4` and `resource_template` (bytes at `3` still verify, `docs/connectome-canonical.md`, "Versions"); a host serving the HTTP transport resolves `Bandit` `~> 1.15` |
 
 `0.6.0` also restates the OTP floor's reason (OTP 27's trace sessions, which the connectome
 tracer now runs in), not a new floor (27 was already the floor), and changes what the tracer
@@ -80,6 +81,18 @@ arrived as strings); a host that compared against `"true"` compares against `tru
 keyword, where it had been advertised and ignored. No public entry moved; `~> 0.10.0` admits
 the patch. Take `beam_mcp_signer` `0.2.1` beside it.
 
+**`0.11.0` breaks two things, and raises a security floor.** Dispatch's third argument is your
+`dispatch_opts` followed by one reserved key, `:mcp`, holding the request's `_meta`, the
+client's capabilities and the revision it is served under: a host whose `dispatch_opts` has
+its own `:mcp`, or whose dispatch matches, compares or closed-validates that argument whole, is
+affected (the CHANGELOG entry's how-to-tell sentence lists the shapes). Resource templates are
+nodes of the kind `:resource_template`, and the canonical bytes move to `schema_version` `4`; a
+graph with no template differs from its `3` bytes in the version alone, and `3` bytes still
+verify. The optional `Bandit` requirement is `~> 1.15` (it was `~> 1.5` in `0.10.1`), for the
+advisories fixed in 1.13, 1.14 and 1.15; if `mix deps.get` reports a conflict, raise your own.
+No public function was added, removed or renamed. Raise the pin to `~> 0.11.0`.
+`beam_mcp_signer` `0.3.0` (requirement `~> 0.7`) resolves beside it.
+
 ## The road to `1.0.0`, in order
 
 Stated here so nobody infers it from a plan's label or a folder's name:
@@ -100,9 +113,19 @@ Stated here so nobody infers it from a plan's label or a folder's name:
 4. **`0.9.0`**: the `:server` seam on both transports and `scheme:`/`key_id:`
    beside the signature. Two additions, no break; four public entries added; the clock the
    README's condition names restarts here.
-5. **`0.10.0`**, this release, the quiet minor again: instruments and pages (the suite in FIPS
+5. **`0.10.0`**, the quiet minor again: instruments and pages (the suite in FIPS
    mode in CI, an attested SBOM at release, the em-dash sweep), no public entry moved.
 6. **`1.0.0`**, after `0.10.0` has stood: the surface frozen as `docs/api-stability.md` says.
+   *Superseded 2026-11-29, appended not edited:* `0.10.0` stood, but the freeze-readiness
+   work had to land first, so that `1.0.0` freezes this package's own call surface and nothing
+   a shared contract or a sibling system may still move; it changed the host contract, so the
+   clock restarts at `0.11.0`.
+7. **`0.11.0`**, this release: freeze-readiness and a security floor. Two documented breaks
+   (the host contract, the exported bytes), the wire's bytes stable across OTP releases, the
+   growth table, and `Bandit` `~> 1.15`.
+8. **`0.12.0`**, the quiet minor: the "full minor release unchanged" for `0.11.0`'s surface,
+   measured by `docs/public-api.txt` not moving.
+9. **`1.0.0`**, after `0.12.0` has stood: the surface frozen as `docs/api-stability.md` says.
 
 ## What `1.0` will ask
 

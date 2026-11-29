@@ -3,10 +3,10 @@ SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# HANDOFF: beam_mcp, release 0.10.1 prepared (a security patch); publish and tag are the owner's
+# HANDOFF: beam_mcp, release 0.11.0 prepared (freeze-readiness and a security floor); publish and tag are the owner's
 
 Tag and publish are owner steps: never `mix hex.publish`, never push a tag, never bump the
-version in `mix.exs`. For 0.10.1 the version bump is this release commit, reviewed like any
+version in `mix.exs`. For 0.11.0 the version bump is this release commit, reviewed like any
 other change; publishing and tagging remain the owner's, in the order the runbook below gives.
 
 The slice records (plans, findings, lane reports, signoffs, archived gate runs) live in the
@@ -15,6 +15,24 @@ happened.
 
 ## State
 
+- **`0.11.0` is freeze-readiness and a security floor, with two documented breaks.** The host
+  contract: dispatch's third argument carries a reserved `:mcp` key (the request's `_meta`, the
+  client's capabilities, the revision it is served under). The exported bytes: resource
+  templates are `:resource_template` nodes and the canonical bytes move to `schema_version` `4`,
+  with `3` bytes kept as goldens and still verifying. Beside them: every map on the wire is
+  written with sorted keys, so the wire's bytes no longer depend on the OTP release (a
+  cross-leg sha256 pins them); `docs/api-stability.md` gains the growth table, held by a census
+  over the compiled types; will-not-implement entry 13 (no change notification advertised that
+  is not delivered); a request the HTTP adapter rejects is the adapter's to answer. The
+  security floor: the optional `Bandit` requirement is `~> 1.15` (`0.10.1` shipped `~> 1.5`),
+  for the advisories fixed in 1.13, 1.14 and 1.15, and the lock is off every advised version.
+  On that floor no control frame holds an HTTP/2 body read (measured per frame kind and pinned
+  by a test each); `connection_timeout:` stays as the backstop. `docs/public-api.txt` did not
+  move (`release_markers!("0.11.0")` wrote nothing). `mix.exs` says `0.11.0`; the README
+  recommends `~> 0.11.0` and the requirement test refuses `0.10.1` across the breaks. Because
+  the host contract changed, the stand `1.0.0` waits for restarts: `0.12.0` is the quiet minor,
+  then `1.0.0`. The first release built under `tools/hex-version` (Hex 2.5.3): install it
+  before publishing (`mix local.hex 2.5.3 --force`, from inside the clone).
 - **`0.10.1` is a security patch on `0.10.0`**: the project's own security review (three
   independent lanes, every finding reproduced first) found JSON booleans and `null` reaching
   dispatch as strings, the advertised schema enforced at the top level only, stdio fault
@@ -128,10 +146,10 @@ happened.
 
 ## What is next
 
-**`1.0.0`**, once this minor has stood: the README's condition, that the public API and the
-stated threat model have each survived a full minor release unchanged. `0.10.0` moved no public
-entry, and its one threat-model edit corrects a status (provenance and the SBOM shipped), not
-what the model defends. The freeze is `docs/public-api.txt` as it stands; `docs/api-stability.md`'s
+**`0.12.0`, the quiet minor**, then **`1.0.0`** once it has stood: the README's condition, that
+the public API and the stated threat model have each survived a full minor release unchanged.
+`0.11.0` changed the host contract and the threat model's HTTP/2 row, so the stand starts
+again at `0.12.0`. The freeze is `docs/public-api.txt` as it stands; `docs/api-stability.md`'s
 1.x rules take effect. After it, as additions at the minor: the federation seam (held on
 another board's answer), effective connectivity, the Tasks extension. A compiler-tracer census
 (module-body code run at compile time) is scheduled with its lift measured. Sign-aware
@@ -141,13 +159,10 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 
 ## Owner decisions still open
 
-1. **Subscriptions.** `resources/subscribe` is not in `2026-07-28` (`subscriptions/listen`
-   replaced it, a long-lived stream the stateless HTTP transport cannot hold); the capability
-   is advertised with `subscribe: false`. Whether to build `subscriptions/listen` on stdio, the
-   legacy pair on the legacy era only, or neither and say so on the will-not-implement page.
-2. **A resource template in the declared connectome.** The builder reads a `uri` per entry; a
-   template has a `uri_template` and is enumerated as unreadable: true and unflattering.
-   Whether a template is a node, and of what kind.
+1. **Subscriptions.** Decided in `0.11.0`: neither, and said so: will-not-implement entry 13
+   (never advertise `listChanged` or `subscribe` without serving `subscriptions/listen`).
+2. **A resource template in the declared connectome.** Decided in `0.11.0`: a node of the kind
+   `:resource_template`, identified by its uri template (`schema_version` `4`).
 3. **`tools/list` pagination.** The cursor exists and both resource lists and `prompts/list`
    use it; adopting it on `tools/list` changes an existing result and waits for the word.
 4. **The diff encode's cost follows the caller's heap.** Measured while rebuilding the
@@ -177,7 +192,7 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 - The `2025-11-25` revision is served on stdio only; over HTTP the conformance row for it is
   0 / 30 by design, and the README says so beside the number.
 
-## The release steps, the runbook (followed for 0.6.0 to 0.9.0; the same for 0.10.0)
+## The release steps, the runbook (followed for 0.6.0 to 0.10.1; the same for 0.11.0)
 
 1. The release PR merged to `main` by rebase (the ruleset requires two green checks); `main`
    is then the release commit.

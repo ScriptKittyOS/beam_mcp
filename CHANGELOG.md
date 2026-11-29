@@ -11,6 +11,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-29
+
+Freeze-readiness, and a security floor. Two documented breaks, each with how to tell whether
+you are affected: the request's context reaches dispatch under a reserved `:mcp` key (the host
+contract), and resource templates become nodes, so the canonical bytes move to
+`schema_version` `4` (the exported bytes; bytes at `3` still verify). Beside them: the wire's
+bytes no longer depend on the OTP release, a growth table says which value sets may grow, and
+the optional `Bandit` requirement rises from `0.10.1`'s `~> 1.5` to `~> 1.15`, for the sixteen
+advisories fixed in 1.13, 1.14 and 1.15 (both Security entries below). No public function was added, removed or renamed (`docs/public-api.txt` did not move).
+Because the host contract changed, the stand `1.0.0` waits for restarts here: `0.12.0` is the
+quiet minor in which this surface must stand unchanged, then `1.0.0`. Move with
+`{:beam_mcp, "~> 0.11.0"}` after reading the two breaks. `beam_mcp_signer` `0.3.0`
+(requirement `~> 0.7`) resolves beside it, and the `BeamMCP.Signer` behaviour it implements is
+unchanged.
+
 ### Changed (BREAKING, the host contract): the request's context reaches dispatch under `:mcp`
 
 - The host's dispatch function receives, in its third argument, its own `dispatch_opts`
@@ -101,8 +116,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Security: Bandit 1.15 or later
 
-- The optional requirement moves from `{:bandit, "~> 1.13"}` to `{:bandit, "~> 1.15"}`. `Bandit`
-  published fourteen advisories against 1.13 after it shipped. Twelve, fixed in 1.14.0, cover
+- The optional requirement moves to `{:bandit, "~> 1.15"}`, from the `~> 1.13` of the entry
+  below, which was set first and is released only with this one: from `0.10.1`, the
+  requirement moves from `~> 1.5` to `~> 1.15`. `Bandit` published fourteen advisories against
+  1.13 after it shipped. Twelve, fixed in 1.14.0, cover
   HTTP/2 flow control and the stream count, HPACK and SETTINGS work, 1-byte chunked and
   WebSocket frames, chunk extensions that smuggle a request, `Content-Length` parsing, and the
   body read timeout reset by control frames. GHSA-pxjf-g536-7r93 (1-byte HTTP/2 DATA frames)

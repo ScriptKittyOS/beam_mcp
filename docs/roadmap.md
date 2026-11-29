@@ -10,18 +10,29 @@ gathers what `UPGRADING.md`, the README and `docs/will-not-implement.md` already
 place. The order is firm; the dates are not promised. When this page and one of those
 disagree, those are the record and this page is corrected.
 
-## Now: `0.10.1`, a security patch on `0.10.0`
+## Now: `0.11.0`, freeze-readiness and a security floor
 
-The fixes from the project's own security review (the CHANGELOG's 0.10.1 entry); no public
-entry moved, so `0.10.0`'s standing toward `1.0.0` is unchanged.
+So that `1.0.0` freezes this package's own call surface and nothing a shared contract or a
+sibling system may still move: the request's context reaches dispatch under a reserved `:mcp`
+key, resource templates are nodes (`schema_version` `4`), the wire's bytes no longer depend on
+the OTP release, and a growth table marks which value sets may grow. Two documented breaks
+(`UPGRADING.md`'s row). Beside them, the optional `Bandit` requirement rises to `~> 1.15` for the
+advisories published against earlier releases.
 
-## Before: `0.10.0`, the quiet minor
+## Before: `0.10.1` and `0.10.0`
 
-Instruments and pages, no public entry added, removed or changed: the suite in FIPS mode in CI
-on the validated OpenSSL FIPS provider (`docs/fips.md`, "Measured"); a CycloneDX SBOM
-attested to each release tarball (`docs/provenance.md`); the documentation free of em dashes.
+`0.10.1`, the fixes from the project's own security review; `0.10.0`, the quiet minor:
+instruments and pages, no public entry added, removed or changed (the suite in FIPS mode in CI
+on the validated OpenSSL FIPS provider, a CycloneDX SBOM attested to each release tarball, the
+documentation free of em dashes).
 
-## Next: `1.0.0`, the freeze
+## Next: `0.12.0`, the quiet minor
+
+`0.11.0` changed the host contract, so the stand the README's `1.0.0` condition asks for starts
+again: a minor in which no public entry is added, removed or changed, measured by
+`docs/public-api.txt` not moving.
+
+## Then: `1.0.0`, the freeze
 
 `1.0.0` follows once the public API and the stated threat model have each survived a full
 minor release unchanged (the README's condition). From `1.0.0`, `docs/public-api.txt` is

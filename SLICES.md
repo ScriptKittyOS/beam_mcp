@@ -81,6 +81,23 @@ CHANGELOG entry of the release it shipped in.
 | 042 | README's schedule follows the road to 1.0.0 | [#73](https://github.com/ScriptKittyOS/beam_mcp/pull/73) |
 | 043 | Release 0.10.0 | [#73](https://github.com/ScriptKittyOS/beam_mcp/pull/73) |
 
+## 0.10.1 and 0.11.0
+
+| slice | what it committed | pull request |
+|---|---|---|
+| 044 | Release 0.10.1, the fixes from the project's own security review | none: fixed privately under `SECURITY.md`, release commit `289dbdb` |
+| 045 | The adapter's exceptions go back to the adapter; Bandit 1.13; one Hex for the release tarball | [#89](https://github.com/ScriptKittyOS/beam_mcp/pull/89) |
+| 046 | Every leg at its line's patched OTP floor; FIPS on x86_64 and aarch64 | [#90](https://github.com/ScriptKittyOS/beam_mcp/pull/90) |
+| 047 | Freeze-readiness: the `:mcp` request context, `schema_version` 4, sorted wire keys, the growth table | [#92](https://github.com/ScriptKittyOS/beam_mcp/pull/92) |
+| 049 | The conformance suite on x86_64 and aarch64, held to one baseline | [#91](https://github.com/ScriptKittyOS/beam_mcp/pull/91) |
+| 051 | Every CI runner named by its image; the box leg on Ubuntu 26.04's arm64 runner | [#93](https://github.com/ScriptKittyOS/beam_mcp/pull/93) |
+| 052 | Every gate leg prints the OpenSSL its `:crypto` linked | [#94](https://github.com/ScriptKittyOS/beam_mcp/pull/94) |
+| 054 | A reported timing flake measured; the large integers in a tool written with separators | [#86](https://github.com/ScriptKittyOS/beam_mcp/pull/86) |
+| 055 | A weekly hunt for flaky tests, every run replayable by its seed | [#95](https://github.com/ScriptKittyOS/beam_mcp/pull/95) |
+| 056 | The flake hunt reads Elixir 1.20's test summary | [#96](https://github.com/ScriptKittyOS/beam_mcp/pull/96) |
+| 060 | Bandit 1.15 as the security floor, and the lock off every advised version | [#106](https://github.com/ScriptKittyOS/beam_mcp/pull/106) |
+| 061 | Release 0.11.0 | this pull request |
+
 Work that was not a numbered slice (the OpenSSF Best Practices pages, continuity, dependency
 updates) is in the pull requests and the CHANGELOG. A slice that lands later is added here in
 the pull request that lands it.

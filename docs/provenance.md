@@ -32,7 +32,7 @@ So the release tarball is built by one script on every seat: CI, the publisher, 
 reproducing it:
 
 ```sh
-RELEASE_HEX=2.5.1 tools/release_tarball.sh v0.10.1 beam_mcp-0.10.1.tar   # 0.10.1 was built with Hex 2.5.1
+tools/release_tarball.sh v0.11.0 beam_mcp-0.11.0.tar   # with the Hex tools/hex-version names
 ```
 
 It `git archive`s the ref with `tar.umask=022` (every file `644` whatever the machine's umask,
@@ -53,7 +53,7 @@ failure, not as a pass.
 ## Verify a published tarball
 
 ```sh
-v=0.10.1
+v=0.11.0
 curl -fsSLO "https://repo.hex.pm/tarballs/beam_mcp-${v}.tar"
 gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp \
   --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml
@@ -137,7 +137,8 @@ Hex is what packages it, which is why Hex is pinned: 2.4.0 and 2.5.1 gave byte-i
 tarballs of one commit (measured), but 2.5.2 (hex_core 0.20) sorts the tarball's entries and its
 metadata `files` list, so the same commit has a different checksum under 2.5.1 and under 2.5.2
 or later (measured 2026-10-19). **Releases up to and including 0.10.1 were built with Hex 2.5.1**
-and reproduce byte for byte only under it:
+and reproduce byte for byte only under it; from 0.11.0, the first release cut under the pin,
+with Hex 2.5.3:
 
 ```sh
 mix local.hex 2.5.1 --force    # from inside the clone: a version manager keeps one Hex per Elixir
