@@ -78,7 +78,8 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
 
   # -- the listener -------------------------------------------------------------------------
 
-  defp listen(extra) do
+  # `extra` is the Plug's options; `bandit` is the listener's own (e.g. `http_2_options:`).
+  defp listen(extra, bandit \\ []) do
     plug_opts =
       Keyword.merge(
         [
@@ -92,7 +93,7 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
 
     spec =
       Supervisor.child_spec(
-        {Bandit, plug: {HTTP, plug_opts}, port: 0, ip: :loopback, startup_log: false},
+        {Bandit, [plug: {HTTP, plug_opts}, port: 0, ip: :loopback, startup_log: false] ++ bandit},
         id: {Bandit, make_ref()}
       )
 
@@ -994,9 +995,21 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
       # past the cap -- and it decides WHEN the 413 comes: at the crossing frame, not after
       # the stream ends or the deadline lapses. A mutant that gave it a piece of slack held a
       # 64 KiB overrun in memory and answered a stream still open with 408 at the deadline.
-      port = listen(read_timeout: 300)
+      #
+      # This client writes every frame without reading the server's WINDOW_UPDATEs, so the
+      # listener advertises a stream window that covers the whole body. Bandit 1.14 enforces
+      # the stream window it advertises (GHSA-c3g7-2pg5-qvwh); at its default of 65,535 bytes
+      # this burst is a flow-control violation, reset with FLOW_CONTROL_ERROR before the cap is
+      # reached (measured on 1.15.0). A window the size of the body is what a server that
+      # expects bodies near the cap would advertise.
       cap = 1_048_576
       frame = :binary.copy(<<"x">>, 16_384)
+
+      port =
+        listen([read_timeout: 300],
+          http_2_options: [default_local_settings: [initial_window_size: 2 * cap]]
+        )
+
       sock = BeamMCP.H2C.open(port, h2_headers(cap + 3 * byte_size(frame)))
 
       # Sixty-four frames reach the cap exactly; the sixty-fifth crosses it. Two more are
@@ -1010,28 +1023,39 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
       assert body =~ "Request body exceeds #{cap} bytes"
     end
 
-    test "over HTTP/2 a stream kept open by WINDOW_UPDATE frames alone is held past the deadline by the adapter, and nothing late is served" do
-      # The residue the threat model states: a control frame re-arms the adapter's own wait,
-      # which nothing outside it can end, so the hold is the adapter's -- thirteen bytes per
-      # window, nothing accumulated, the body refused whenever it comes. This test records
-      # that; the day the adapter bounds it, this fails and the page's row is rewritten.
-      body = call_json(1, 200)
-      # High connection deadline: this records the adapter's per-stream hold, not 029b's
-      # connection bound.
-      port = listen(read_timeout: 300, connection_timeout: 30_000)
-      started = System.monotonic_time(:millisecond)
-      sock = BeamMCP.H2C.open(port, h2_headers(byte_size(body)))
+    # Until Bandit 1.14 a WINDOW_UPDATE re-armed the adapter's own per-read wait, which nothing
+    # outside it could end: a stream fed one every 100 ms was held past a 300 ms deadline until
+    # its body came (at least 1,000 ms for ten frames), the residue the threat model stated, and
+    # a test pinned it so it
+    # would fail the day the adapter bounded it. That day came: 1.14.0 fixed control frames
+    # resetting the body read timeout (GHSA-p2qv-vx88-385x), and on 1.15.0 every control frame
+    # a client can send while a body is owed was measured answered at the deadline (slice 060's
+    # probe: 301-329 ms). These now pin the bound, each frame kind on its own, so a release of
+    # the adapter that re-arms its wait on any of them fails here.
+    for {kind, filler} <- [
+          {"a stream WINDOW_UPDATE", quote(do: &BeamMCP.H2C.window_update(&1, 1))},
+          {"a connection WINDOW_UPDATE", quote(do: &BeamMCP.H2C.window_update(&1, 1, 0))},
+          {"a PING", quote(do: &BeamMCP.H2C.ping/1)},
+          {"an empty SETTINGS", quote(do: &BeamMCP.H2C.settings/1)},
+          {"a PRIORITY", quote(do: &BeamMCP.H2C.priority/1)}
+        ] do
+      test "over HTTP/2 #{kind} every 100 ms does not hold a body read: the 408 comes at the deadline" do
+        body = call_json(1, 200)
+        # High connection deadline: this is the adapter's per-stream read, not the watchdog.
+        port = listen(read_timeout: 300, connection_timeout: 30_000)
+        started = System.monotonic_time(:millisecond)
+        sock = BeamMCP.H2C.open(port, h2_headers(byte_size(body)))
 
-      frames =
-        List.duplicate(&BeamMCP.H2C.window_update(&1, 1), 10) ++
-          [&BeamMCP.H2C.data(&1, body, true)]
+        frames = List.duplicate(unquote(filler), 10) ++ [&BeamMCP.H2C.data(&1, body, true)]
+        drip_h2(sock, frames, 100)
+        {result, elapsed} = h2_answered_at(sock, started)
 
-      drip_h2(sock, frames, 100)
-      {result, elapsed} = h2_answered_at(sock, started)
+        assert {:ok, headers, _body} = result
+        assert {":status", "408"} in headers
 
-      assert {:ok, headers, _body} = result
-      assert {":status", "408"} in headers
-      assert elapsed >= 1_000, "the hold ended at #{elapsed} ms: the adapter bounds it now"
+        assert elapsed >= 300 and elapsed < 1_000,
+               "the answer came at #{elapsed} ms for a 300 ms deadline: the adapter holds the read again"
+      end
     end
 
     # Sends `filler` on `stream` every 100 ms for `ms` from another process; the connection is
@@ -1045,17 +1069,23 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
       end)
     end
 
-    test "over HTTP/2 a connection pinned by WINDOW_UPDATE frames alone is closed with a readable GOAWAY at the connection deadline" do
-      # The stream's read cannot be ended from outside the adapter (029a's residue); the
-      # connection can. A client that holds a body-read stream open with control frames past
-      # the connection deadline, with nothing else in flight, has its whole connection closed
-      # -- a GOAWAY it can read, not a reset. read_timeout 300, connection_timeout 600; the
-      # client keeps sending for three seconds, and is answered in well under one.
+    # THE WATCHDOG, ON THE PATH STILL REACHABLE. It was built for the hold above (029b): a
+    # stream's read could not be ended from outside the adapter, but its connection could. On
+    # Bandit 1.14 and later no client behaviour measured holds a read past `read_timeout`, so
+    # at the default (`connection_timeout` twice `read_timeout`) the read ends first and the
+    # watchdog stands down. It stays as a backstop against an adapter that holds a read again,
+    # and it is reached whenever a host sets `connection_timeout` below `read_timeout`: a body
+    # read still waiting at the connection deadline closes its connection. These tests drive it
+    # that way, with a client that owes its body and sends nothing (WINDOW_UPDATE frames do not
+    # change what is measured; they no longer hold anything).
+    test "over HTTP/2 a body read still waiting at the connection deadline closes its connection with a readable GOAWAY" do
+      # read_timeout 1000, connection_timeout 600, nothing else in flight: the whole connection
+      # is closed at 600 -- a GOAWAY the client can read, not a reset -- before the stream's
+      # own 408 would have come at 1000.
       body = call_json(1, 200)
-      port = listen(read_timeout: 300, connection_timeout: 600)
+      port = listen(read_timeout: 1_000, connection_timeout: 600)
       started = System.monotonic_time(:millisecond)
       sock = BeamMCP.H2C.open(port, h2_headers(byte_size(body)))
-      pin_stream(sock, 1, fn s, st -> BeamMCP.H2C.window_update(s, 1, st) end, 3_000)
 
       result = BeamMCP.H2C.response(sock, 5_000)
       elapsed = System.monotonic_time(:millisecond) - started
@@ -1063,7 +1093,7 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
 
       assert {:goaway, 0, _last} = result
 
-      assert elapsed >= 600 and elapsed < 1_500,
+      assert elapsed >= 600 and elapsed < 1_000,
              "the connection closed at #{elapsed} ms for a 600 ms connection deadline"
     end
 
@@ -1092,20 +1122,19 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
     end
 
     test "over HTTP/2 the connection is not closed while another stream on it is still within its own deadline" do
-      # A stream held past its connection deadline does not close the connection out from
+      # A read waiting past its connection deadline does not close the connection out from
       # under a sibling still within its deadline: the watchdog waits for the latest live
       # deadline, not the first. Stream 1 is armed at t~0 (deadline 600); stream 3 opens ~400
       # ms later (deadline ~1000). The connection is closed at ~1000, not 600 -- without the
-      # wait it would close at 600 and cut stream 3 off.
+      # wait it would close at 600 and cut stream 3 off. read_timeout 3000, so neither stream's
+      # own 408 comes first.
       body = call_json(1, 200)
-      port = listen(read_timeout: 300, connection_timeout: 600)
+      port = listen(read_timeout: 3_000, connection_timeout: 600)
       started = System.monotonic_time(:millisecond)
       sock = BeamMCP.H2C.open(port, h2_headers(byte_size(body)))
-      pin_stream(sock, 1, fn s, st -> BeamMCP.H2C.window_update(s, 1, st) end, 3_000)
 
       Process.sleep(400)
       BeamMCP.H2C.request(sock, 3, h2_headers(byte_size(body)))
-      pin_stream(sock, 3, fn s, st -> BeamMCP.H2C.window_update(s, 1, st) end, 3_000)
 
       assert {:goaway, 0, _last} = BeamMCP.H2C.response(sock, 5_000, 1)
       elapsed = System.monotonic_time(:millisecond) - started
@@ -1119,7 +1148,7 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
       # The cost, stated on the row and measured here: the legitimate stream that already
       # answered is fine; a stream still open when the close fires dies with the connection.
       body = call_json(1, 0)
-      port = listen(read_timeout: 300, connection_timeout: 600)
+      port = listen(read_timeout: 3_000, connection_timeout: 600)
       sock = BeamMCP.H2C.open(port, h2_headers(byte_size(body)))
 
       # Stream 3: a complete body at once. Answered 200 before the close.
@@ -1128,8 +1157,7 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
       assert {:ok, legit_headers, _} = BeamMCP.H2C.response(sock, 5_000, 3)
       assert {":status", "200"} in legit_headers
 
-      # Stream 1: held open by control frames past the connection deadline.
-      pin_stream(sock, 1, fn s, st -> BeamMCP.H2C.window_update(s, 1, st) end, 3_000)
+      # Stream 1: its body still owed at the connection deadline (600, under the 3000 read).
       assert {:goaway, 0, _last} = BeamMCP.H2C.response(sock, 5_000, 1)
       BeamMCP.H2C.close(sock)
     end

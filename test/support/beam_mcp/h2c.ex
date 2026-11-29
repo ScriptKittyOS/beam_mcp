@@ -57,10 +57,19 @@ defmodule BeamMCP.H2C do
   def request(sock, stream, headers) when rem(stream, 2) == 1,
     do: :gen_tcp.send(sock, frame(0x1, 0x4, stream, hpack(headers)))
 
-  # A stream-level WINDOW_UPDATE: thirteen bytes on the wire that carry no body. The adapter
-  # re-arms its per-read wait on one, which is how a stream is held past the deadline.
+  # A WINDOW_UPDATE: thirteen bytes on the wire that carry no body; stream 0 is the
+  # connection's. Before Bandit 1.14 the adapter re-armed its per-read wait on one, which is how
+  # a stream was held past the deadline (GHSA-p2qv-vx88-385x); 1.14 bounds the read.
   def window_update(sock, increment, stream \\ @stream),
     do: :gen_tcp.send(sock, frame(0x8, 0x0, stream, <<0::1, increment::31>>))
+
+  # The other control frames a client can send while a body is owed, none of which carries a
+  # body byte: PING and an empty SETTINGS on the connection, PRIORITY on the stream.
+  def ping(sock), do: :gen_tcp.send(sock, frame(0x6, 0x0, 0, <<0::64>>))
+  def settings(sock), do: :gen_tcp.send(sock, frame(0x4, 0x0, 0, <<>>))
+
+  def priority(sock, stream \\ @stream),
+    do: :gen_tcp.send(sock, frame(0x2, 0x0, stream, <<0::1, 0::31, 15::8>>))
 
   # A second HEADERS on the stream with END_HEADERS and without END_STREAM: malformed under
   # RFC 9113, 8.1 (trailers end the stream). Bandit before 1.13 read it as trailers, ignored it

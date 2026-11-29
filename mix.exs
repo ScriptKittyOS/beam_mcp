@@ -138,11 +138,17 @@ defmodule BeamMCP.MixProject do
       # optional: a host using only the stdio transport must not be made to pull an HTTP
       # server in, and `optional: true` keeps them out of that host's dependency tree.
       {:plug, "~> 1.16", optional: true},
-      # 1.13 is a security floor, not a feature one: below it Bandit carries EEF-CVE-2026-105659
-      # (HTTP/2 send deadlines reset by every WINDOW_UPDATE) and EEF-CVE-2026-105660 (an HTTP/1
-      # request target choosing conn.host and conn.port). A host that pulls Bandit in beside this
-      # transport resolves to a fixed one; a host that does not is unaffected (optional).
-      {:bandit, "~> 1.13", optional: true},
+      # 1.15 is a security floor, not a feature one. Below 1.13 Bandit carries
+      # EEF-CVE-2026-105659 and -105660; below 1.14.0, twelve more advisories published
+      # 2026-10-26 (HTTP/2 flow control, stream count, HPACK and SETTINGS work, 1-byte chunked
+      # and WebSocket frames, chunk extensions that smuggle, bignum Content-Length, the body read
+      # timeout reset by control frames); below 1.14.1, GHSA-pxjf-g536-7r93 (1-byte HTTP/2 DATA
+      # frames); below 1.15.0, GHSA-j9wq-h5xx-5qx5 (logging HTTP/2 trailers). This transport
+      # serves HTTP/2 by default, so each reaches a host that serves it. A host that pulls Bandit
+      # in beside this transport resolves to a fixed one; a host that does not is unaffected
+      # (optional). Plug's EEF-CVE-2026-120287 is in Plug.Parsers.MULTIPART, which this package
+      # never calls, so Plug's floor stays and only the lock moves.
+      {:bandit, "~> 1.15", optional: true},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.31", only: :dev, runtime: false},
       # Property tests. Test-time only; it does not enter the published package.

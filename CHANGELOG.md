@@ -99,6 +99,40 @@ All notable changes to this project are documented here. The format follows
 - The adapter's read timeout is still answered by this package as its `408` JSON-RPC
   refusal: the whole-body deadline is this package's.
 
+### Security: Bandit 1.15 or later
+
+- The optional requirement moves from `{:bandit, "~> 1.13"}` to `{:bandit, "~> 1.15"}`. `Bandit`
+  published fourteen advisories against 1.13 after it shipped. Twelve, fixed in 1.14.0, cover
+  HTTP/2 flow control and the stream count, HPACK and SETTINGS work, 1-byte chunked and
+  WebSocket frames, chunk extensions that smuggle a request, `Content-Length` parsing, and the
+  body read timeout reset by control frames. GHSA-pxjf-g536-7r93 (1-byte HTTP/2 DATA frames)
+  is fixed in 1.14.1, and GHSA-j9wq-h5xx-5qx5 (logging HTTP/2 trailers) in 1.15.0. This
+  package's HTTP transport serves HTTP/2 by default, so a host that serves it on an older
+  `Bandit` is exposed. A host that has `Bandit` beside this package now resolves a fixed one;
+  a host on the stdio transport alone, or on another adapter, is unaffected (the dependency
+  stays optional). **If `mix deps.get` reports a conflict,** your own requirement holds
+  `Bandit` below 1.15: raise it to `"~> 1.15"`. `Bandit` 1.15 needs the same `plug`,
+  `thousand_island`, `hpax` and Elixir floors as 1.13. Its changes a host may see:
+  HTTP/2 now allows 500 concurrent streams per connection by default (set
+  `max_concurrent_streams` to change it), an HTTP/2 request whose `host` disagrees with
+  `:authority` is reset, responses under 300 bytes are not compressed, and an idle connection
+  process hibernates after 15 s (its CHANGELOG).
+- On the new floor, the HTTP/2 residue the threat model stated is closed by the adapter. Before
+  `Bandit` 1.14 a stream kept open by WINDOW_UPDATE frames alone was held past `read_timeout`;
+  on 1.15 a stream fed WINDOW_UPDATE, PING, SETTINGS or PRIORITY frames while its body is owed
+  is answered `408` at the deadline, and a test per frame kind pins it. `connection_timeout:`
+  is unchanged and stays as the backstop: at its default the read now ends first, and a host
+  that sets it below `read_timeout` has a connection whose body is still owed at that deadline
+  closed with a `GOAWAY`, before the stream's own `408`. The README, the threat model's row and
+  the transport's documentation say so.
+- `plug` 1.20.3 carries EEF-CVE-2026-120287, in `Plug.Parsers.MULTIPART`, and `plug_crypto`
+  2.2.0 carries EEF-CVE-2026-105963, in `Plug.Crypto`. This package calls neither, so its
+  `plug` requirement is unchanged. A host that uses them should take `plug` 1.20.4 and
+  `plug_crypto` 2.2.1.
+- This repository's own lock moves `bandit` 1.13.1 to 1.15.0, `plug` 1.20.3 to 1.20.4,
+  `plug_crypto` 2.2.0 to 2.2.1 and `telemetry` 1.4.2 to 1.4.3 (and `ex_doc` to 0.40.5 for the
+  pages).
+
 ### Security: Bandit 1.13 or later
 
 - The optional requirement moves from `{:bandit, "~> 1.5"}` to `{:bandit, "~> 1.13"}`, for
