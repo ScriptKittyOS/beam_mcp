@@ -110,7 +110,8 @@ entry says so when it does.
 
 | version | supported |
 |---|---|
-| `0.10.x` | yes |
+| `0.11.x` | yes |
+| `0.10.x` | no, superseded |
 | `0.9.x` | no, superseded |
 | `0.8.x` | no, superseded |
 | `0.7.x` | no, superseded |
@@ -121,8 +122,11 @@ entry says so when it does.
 | `0.2.x` | no, superseded |
 | `0.1.x` | no, superseded |
 
-Within `0.10.x`, take `0.10.1` or later: `0.10.0` and earlier carry the defects its CHANGELOG
-entry lists.
+A host that serves the HTTP transport should be on `Bandit` 1.15 or later: every release
+before it carries published advisories (two fixed in 1.13, twelve in 1.14.0, one each in 1.14.1
+and 1.15.0), and `0.11.0` requires `~> 1.15`. A host still on `0.10.x` should take `0.10.1`
+(`0.10.0` and earlier carry the defects its CHANGELOG entry lists) and raise its own `Bandit`
+requirement to `~> 1.15`, which `0.10.1`'s `~> 1.5` admits.
 
 This table names what a single maintainer can actually keep. Read it with the acknowledgement
 and assessment windows above, which are the commitments that matter more.

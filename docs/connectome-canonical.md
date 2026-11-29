@@ -148,7 +148,7 @@ at an edge and found nothing governing it had no `ungoverned` to write, so its h
 was `unknown` too, and the bytes do not say which case a given `unknown` was. A reader must
 not narrow a version-1 `unknown` to `unset`; it is "one of the two, unrecorded which".
 
-**`4`** (the release after 0.10.1): the node kind `resource_template` joins the vocabulary, a
+**`4`** (`0.11.0`): the node kind `resource_template` joins the vocabulary, a
 resource template named by its uri template in a key space of its own; the envelope's shape is
 `3`'s, unchanged, so the only byte that differs for a graph with no template is the version
 itself. That is the rule this page keeps for every shared encoding: it grows by a new version
