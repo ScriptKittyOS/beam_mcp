@@ -57,13 +57,12 @@ an injected function is out of scope at any level.
 Advisories are published from this repository's GitHub Security Advisories. CVE IDs come from
 the [Erlang Ecosystem Foundation's CNA](https://cna.erlef.org/), the CVE Numbering Authority for
 every active package on hex.pm (GitHub is a CNA too, and does not assign for a package another CNA
-covers). An advisory that warrants one gets one before publication: Critical and High always do;
-Medium when a consumer needs an identifier to act on; Low rarely. The EEF CNA's points of contact
+covers). An advisory that warrants one is requested before publication: Critical and High always are;
+Medium when a consumer needs an identifier to act on; Low rarely. Whether it qualifies is the
+CNA's decision, which scores it with CVSS. The EEF CNA's points of contact
 (@IngelaAndin, @maennchen, @voltone) are added to the draft advisory as collaborators, the CVE is
 left as "request later", and the ID they assign is entered as an existing CVE
-([their maintainer process](https://cna.erlef.org/maintainer-process)). The four advisories of
-`0.10.1` were first requested from GitHub, which cannot assign them, and were then requested from
-the EEF CNA. A published advisory
+([their maintainer process](https://cna.erlef.org/maintainer-process)). A published advisory
 reaches the GitHub Advisory Database and OSV, the source hex.pm's registry advisories are fed
 from and `mix hex.audit` reads, so a consumer running the audit sees it against their lock
 file without this project telling them.
@@ -101,6 +100,25 @@ Recorded so they are not reported as discoveries, and so their status is not mis
 ignorance of them:
 
 - **The package is pre-1.0.** The API may still change between minor versions.
+
+## Published advisories
+
+Every advisory this project has published, with its CVE where one is assigned. The advisory is
+the record; the fixed version is in its CHANGELOG entry.
+
+| advisory | severity | CVE | fixed in | what |
+|---|---|---|---|---|
+| [GHSA-rq49-3p32-pggg](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-rq49-3p32-pggg) | High | none: the EEF CNA found it does not qualify (a stdio server runs locally, so no security boundary is crossed) | `0.10.1` | the stdio transport wrote fault reports to standard output, the protocol channel |
+| [GHSA-mrg2-4747-fmpw](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-mrg2-4747-fmpw) | Medium | [CVE-2026-88257](https://www.cve.org/CVERecord?id=CVE-2026-88257) | `0.10.1` | the advertised input schema was enforced at the top level only |
+| [GHSA-x58h-5gfm-x4p8](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-x58h-5gfm-x4p8) | Medium | not requested: it needs a host defect to trigger | `0.10.1` | a malformed catalog answer was reported to the client with the host's terms |
+| [GHSA-wv7p-j6qh-3hj4](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-wv7p-j6qh-3hj4) | Low | [CVE-2026-104634](https://www.cve.org/CVERecord?id=CVE-2026-104634) | `0.10.1` | tool arguments of JSON `true`, `false` and `null` reached dispatch as strings |
+
+CVEs were first requested from GitHub, which cannot assign them for a hex.pm package, and then
+from the EEF CNA, for three of these and `beam_mcp_signer`'s
+[GHSA-mqx9-mg7p-vxf3](https://github.com/ScriptKittyOS/beam_mcp_signer/security/advisories/GHSA-mqx9-mg7p-vxf3).
+On 2026-10-08 the CNA assigned two and scored them with CVSS (their severities above are its), and
+found the other two do not qualify, since neither crosses a security boundary. Its decision is
+final for a CVE; the advisories stand as published.
 
 ## Supported versions
 
