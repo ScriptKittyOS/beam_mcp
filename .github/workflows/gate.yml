@@ -55,7 +55,7 @@ jobs:
           - { leg: floor,  otp: "27", elixir: "1.17", os: ubuntu-24.04, version-type: loose }
           - { leg: pinned, otp: "28", elixir: "1.18", os: ubuntu-24.04, version-type: loose }
           - { leg: head,   otp: "29", elixir: "1.20", os: ubuntu-24.04, version-type: loose }
-          - { leg: box,    otp: "28.5.0.8", elixir: "1.20.4", os: ubuntu-26.04-arm, version-type: strict }
+          - { leg: box,    otp: "28.5.0.9", elixir: "1.20.4", os: ubuntu-26.04-arm, version-type: strict }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

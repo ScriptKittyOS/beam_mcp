@@ -97,26 +97,41 @@ provider) and of the process that certified it, and this package holds no such m
 ## Measured: this package in FIPS mode
 
 `.github/workflows/fips.yml` runs the suite on every push to `main`, on each pull request that
-touches the code, and weekly, on this toolchain, on x86_64 and on aarch64: Erlang/OTP
-28.5.0.8 (a patched release of the pinned line; until 2026-10-19 it was 28.1.1, below the
-CVE-2026-55737 fix) built with `--enable-fips`, over OpenSSL 3.5.8's libcrypto with the FIPS provider built from
-OpenSSL 3.1.2, the source that CMVP certificate #4985 (FIPS 140-3) validates, following its
-security policy (`enable-fips`, `make install_fips`, `openssl fipsinstall` on the machine
-that runs it). Before any test runs, the same VM asserts `:crypto.info_fips()` is `:enabled`
-and the provider reports build `3.1.2`; a negative control shows that without the provider
-configuration `fips_mode true` gives no working `crypto`.
+touches the code, and weekly, on x86_64 and on aarch64, once with each of two OpenSSL FIPS
+providers. Erlang/OTP 28.5.0.9 (a patched release of the pinned line, at its floor in
+`tools/otp-floors`) is built with `--enable-fips` over OpenSSL 3.5.9's libcrypto, and the
+provider is built from the source its certificate validates, following that certificate's
+security policy (`enable-fips`, `make install_fips`, `openssl fipsinstall` on the machine that
+runs it):
 
-Measured 2026-09-23 on the 28.1.1 toolchain, x86_64 (the 28.5.0.8 runs on both architectures are quoted in the next release's record, from their CI logs): `:crypto.info_fips()` answers `:enabled`,
-`fips_provider_available: true`, `fips_provider_buildinfo: "3.1.2"`, the linked library
-OpenSSL 3.5.8; `:crypto.hash(:md5, _)` raises `notsup` ("Bad digest type in FIPS");
-SHA-256, SHA-384 and SHA-512 answer, SHA-256 of `abc` being the FIPS 180-4 test vector; and
-the suite passes, 11 properties and 729 tests, 0 failures. A FIPS-built OTP started without
-`fips_mode` answers `:not_enabled`, as step 1 says.
+| Provider | CMVP certificate (FIPS 140-3) | What this package uses from it | ML-DSA-87 |
+|---|---|---|---|
+| 3.5.9 | [#5586](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586), Level 1, 2026-11-13 | SHA-256, SHA-384, SHA-512 | approved (pure, and with external μ) |
+| 3.1.2 | [#4985](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4985) | SHA-256, SHA-384, SHA-512 | not in the module |
+
+Before any test runs, the same VM asserts `:crypto.info_fips()` is `:enabled` and the provider
+reports its build version. It also signs and verifies one message with ML-DSA-87 and requires
+the answer each certificate implies: it must work under 3.5.9 and must be refused under 3.1.2.
+This package performs no signature; the row is there because a signer behind
+`BeamMCP.Signer` (beam_mcp_signer's ML-DSA-87) runs in the same VM. A negative control shows
+that without the provider configuration `fips_mode true` gives no working `crypto`.
+
+Measured 2026-09-23 on the 28.1.1 toolchain, x86_64, with the 3.1.2 provider:
+`:crypto.info_fips()` answers `:enabled`, `fips_provider_available: true`,
+`fips_provider_buildinfo: "3.1.2"`, the linked library OpenSSL 3.5.8; `:crypto.hash(:md5, _)`
+raises `notsup` ("Bad digest type in FIPS"); SHA-256, SHA-384 and SHA-512 answer, SHA-256 of
+`abc` being the FIPS 180-4 test vector; and the suite passes, 11 properties and 729 tests, 0
+failures. A FIPS-built OTP started without `fips_mode` answers `:not_enabled`, as step 1 says.
 
 **This is not a validation claim.** Validation belongs to a cryptographic module and the
-operational environments its certificate names; the CI runner (ubuntu-24.04) is not one of
-#4985's, and a host's FIPS posture is its own build of OTP and OpenSSL on its own platform.
-What the job proves is that this package's behaviour does not change in FIPS mode.
+operational environments its certificate names. A GitHub runner is not one of them. #5586
+names x86_64 machines (Ubuntu 22.04 and 24.04, Debian, FreeBSD, Windows) and an Apple M4, and
+**no Linux on aarch64**; its security policy lists no vendor-affirmed environments. So no
+OpenSSL FIPS provider is validated today for an aarch64 Linux host such as an NVIDIA Jetson or
+an AWS Graviton instance. AWS-LC 4 ([#5595](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595))
+was tested on Graviton4, but OTP's `crypto` builds against OpenSSL, not AWS-LC. A host's
+FIPS posture is its own build of OTP and OpenSSL on its own platform. What the job proves is
+that this package's behaviour does not change in FIPS mode, under either provider.
 
 ## What FIPS mode changes for a consumer
 
@@ -125,3 +140,8 @@ same digest over the same bytes; the algorithm the envelope names is one the FIP
 serves. A consumer whose policy accepts only SHA-384 or SHA-512 asks the host for that
 `algorithm:` and refuses envelopes naming another: the consumer's policy, stated in the
 consumer ([`docs/connectome-canonical.md`](connectome-canonical.md), rule 9).
+
+A host under CNSA 2.0 (US National Security Systems) asks for `algorithm: :sha384` or
+`:sha512`: CNSA 2.0 specifies SHA-384 or SHA-512, and the package's default is `:sha256`,
+which is unchanged. Signatures, their algorithm and where their keys are held belong to the
+signer behind `BeamMCP.Signer`, not to this package.

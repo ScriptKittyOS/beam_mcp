@@ -33,6 +33,6 @@ lowest=$(printf '%s\n%s\n' "$floor" "$have" | sort -V | head -1)
 if [ "$lowest" = "$floor" ]; then
   echo "OTP $have: at or above the patched floor $floor for line $major"
 else
-  echo "OTP $have: below the patched floor $floor for line $major (CVE-2026-55737); refused"
+  echo "OTP $have: below the patched floor $floor for line $major (tools/otp-floors names the advisories); refused"
   exit 1
 fi

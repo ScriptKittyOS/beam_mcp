@@ -1,16 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 # SPDX-License-Identifier: Apache-2.0
 #
-# The suite on Erlang/OTP in FIPS mode, against the validated OpenSSL FIPS provider.
+# The suite on Erlang/OTP in FIPS mode, against a validated OpenSSL FIPS provider.
 #
-# What runs: OTP 28.5.0.8 (a patched release of the pinned line, at or above the CVE-2026-55737
-# floor in tools/otp-floors) built with --enable-fips, over OpenSSL 3.5.8's
-# libcrypto with the FIPS provider built from OpenSSL 3.1.2, the source CMVP certificate #4985
-# (FIPS 140-3) validates, following its security policy (section 11.1: `enable-fips`,
-# `make install_fips`, then `openssl fipsinstall` on the machine that runs it). Pairing a newer
-# libcrypto with the validated 3.1.2 provider is what OpenSSL's README-FIPS describes and its
-# own provider-compatibility CI exercises nightly. Every download is checked against its
-# published SHA-256 before it is built.
+# What runs: OTP 28.5.0.9 (a patched release of the pinned line, at or above its floor in
+# tools/otp-floors) built with --enable-fips over OpenSSL 3.5.9's libcrypto, once with each of
+# two FIPS providers, each built from the source its CMVP certificate validates and installed
+# as its security policy's section 11.1 says (`enable-fips`, `make install_fips`, then
+# `openssl fipsinstall` on the machine that runs it):
+#   - 3.5.9, CMVP #5586 (FIPS 140-3): ML-DSA-44/65/87 approved (pure, external mu), with
+#     SHA-2 and SHAKE. Built from the same tree as the libcrypto.
+#   - 3.1.2, CMVP #4985 (FIPS 140-3): SHA-2 and the classical algorithms, no ML-DSA. Paired
+#     with the newer libcrypto, as OpenSSL's README-FIPS describes and its own
+#     provider-compatibility CI exercises nightly.
+# beam_mcp itself needs only SHA-2 (docs/fips.md); the 3.5.9 row also records whether ML-DSA-87
+# is offered in FIPS mode, a fact a signer behind `BeamMCP.Signer` relies on. Every download is
+# checked against its published SHA-256 before it is built.
 #
 # The order is fixed: deps and compile with FIPS mode OFF (Hex fetches over TLS, rebar3 builds
 # telemetry), then the suite with `-crypto fips_mode true`, asserted inside the same VM before
@@ -20,13 +25,15 @@
 # A negative control runs first: without the provider configuration, `fips_mode true` must not
 # give a working crypto (it fails closed: the NIF does not load).
 #
-# Not a validation claim: ubuntu-24.04 is not an operational environment #4985 names, and this
-# job proves the package's behaviour under FIPS mode, nothing about the module. See docs/fips.md.
+# Not a validation claim: a GitHub runner is not an operational environment either certificate
+# names (#5586 tests x86_64 machines and an Apple M4, none of them Linux on aarch64; #4985 its
+# own list), and this job proves the package's behaviour under FIPS mode, nothing about the
+# module. See docs/fips.md.
 #
 # Two architectures: x86_64 and aarch64 (GitHub's arm64 runner, free for public repositories),
 # because the fielded edge box is aarch64 and `:crypto` rides on the OTP and OpenSSL built for
 # the target. Each builds its own toolchain from the same checked sources; the cache key carries
-# the architecture.
+# the architecture and the provider.
 #
 # When: every push to main and every pull request that touches the code, weekly, and on demand.
 # The toolchain is built once and cached (keyed on the versions and this file); a warm run is
@@ -52,12 +59,16 @@ permissions:
 
 jobs:
   fips:
-    name: FIPS - OTP 28.5.0.8, OpenSSL FIPS provider 3.1.2 (CMVP 4985), ${{ matrix.os }}
+    name: FIPS - OTP 28.5.0.9, OpenSSL FIPS provider ${{ matrix.provider }} (CMVP ${{ matrix.cmvp }}), ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
+        provider: ["3.5.9", "3.1.2"]
+        include:
+          - { provider: "3.5.9", cmvp: "5586", mldsa: "offered" }
+          - { provider: "3.1.2", cmvp: "4985", mldsa: "refused" }
     timeout-minutes: 45
     env:
       # Fixed absolute paths: the rpath, OpenSSL's MODULESDIR and OTP's ROOTDIR are baked in.
@@ -71,23 +82,32 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /home/runner/fips
-          key: fips-${{ runner.os }}-${{ runner.arch }}-ubuntu24-otp28.5.0.8-ossl3.5.8-fipsprov3.1.2-ex1.18.4-${{ hashFiles('.github/workflows/fips.yml') }}
+          key: fips-${{ runner.os }}-${{ runner.arch }}-ubuntu24-otp28.5.0.9-ossl3.5.9-fipsprov${{ matrix.provider }}-ex1.18.4-${{ hashFiles('.github/workflows/fips.yml') }}
 
-      - name: build OpenSSL 3.5.8 (libcrypto), the 3.1.2 FIPS provider, and OTP 28.5.0.8 --enable-fips
+      - name: build OpenSSL 3.5.9 (libcrypto), the ${{ matrix.provider }} FIPS provider, and OTP 28.5.0.9 --enable-fips
         if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          PROVIDER: ${{ matrix.provider }}
         run: |
           set -euo pipefail
           sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libncurses-dev
           cd "$RUNNER_TEMP"
           dl() { curl -fsSLO "$1"; echo "$2  $(basename "$1")" | sha256sum -c -; }
-          dl https://github.com/openssl/openssl/releases/download/openssl-3.5.8/openssl-3.5.8.tar.gz a8f84a39918ec6415ce765d9b429d313ba97b8143169c172e734b9514464f5b2
-          dl https://github.com/openssl/openssl/releases/download/openssl-3.1.2/openssl-3.1.2.tar.gz a0ce69b8b97ea6a35b96875235aa453b966ba3cba8af2de23657d8b6767d6539
-          dl https://github.com/erlang/otp/releases/download/OTP-28.5.0.8/otp_src_28.5.0.8.tar.gz 8a696e15bcbe5d57197b1f4c03c92d415f9fd9af70f9222a05911c8a5463cba6
+          dl https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+          dl https://github.com/erlang/otp/releases/download/OTP-28.5.0.9/otp_src_28.5.0.9.tar.gz 3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c
           dl https://builds.hex.pm/builds/elixir/v1.18.4-otp-28.zip cbd98899abdd4b1243d8ea6dae7258f9bc71cc2dcb55b8f9c241b07f04b3de67
-          for t in openssl-3.5.8 openssl-3.1.2 otp_src_28.5.0.8; do tar xzf "$t.tar.gz"; done
-          (cd openssl-3.5.8 && ./Configure --prefix="$P" --openssldir="$P/ssl" --libdir=lib shared no-docs && make -j4 && make install_sw)
-          (cd openssl-3.1.2 && ./Configure enable-fips --prefix="$P" --openssldir="$P/ssl" --libdir=lib shared && make -j4 && make install_fips)
-          (cd otp_src_28.5.0.8 && ./configure --prefix="$OTP" --enable-fips --with-ssl="$P" --with-ssl-rpath="$P/lib" --without-javac --without-odbc --without-wx && make -j4 && make install)
+          for t in openssl-3.5.9 otp_src_28.5.0.9; do tar xzf "$t.tar.gz"; done
+          if [ "$PROVIDER" = "3.5.9" ]; then
+            # CMVP #5586's section 11.1: the provider and the library from one `enable-fips` build.
+            (cd openssl-3.5.9 && ./Configure enable-fips --prefix="$P" --openssldir="$P/ssl" --libdir=lib shared no-docs && make -j4 && make install_sw install_fips)
+          else
+            # The 3.5.9 library, then the provider CMVP #4985 validates, from its own source.
+            dl https://github.com/openssl/openssl/releases/download/openssl-3.1.2/openssl-3.1.2.tar.gz a0ce69b8b97ea6a35b96875235aa453b966ba3cba8af2de23657d8b6767d6539
+            tar xzf openssl-3.1.2.tar.gz
+            (cd openssl-3.5.9 && ./Configure --prefix="$P" --openssldir="$P/ssl" --libdir=lib shared no-docs && make -j4 && make install_sw)
+            (cd openssl-3.1.2 && ./Configure enable-fips --prefix="$P" --openssldir="$P/ssl" --libdir=lib shared && make -j4 && make install_fips)
+          fi
+          (cd otp_src_28.5.0.9 && ./configure --prefix="$OTP" --enable-fips --with-ssl="$P" --with-ssl-rpath="$P/lib" --without-javac --without-odbc --without-wx && make -j4 && make install)
           mkdir -p "$EX" && unzip -q v1.18.4-otp-28.zip -d "$EX"
 
       - name: fipsinstall on this machine, and the configuration that activates the provider
@@ -106,7 +126,13 @@ jobs:
       # the OTP it just built is at or above its line's patched release (tools/otp-floors).
       - name: the OTP built here is at or above its patched floor
         run: bash tools/otp_floor.sh
-      - name: FIPS mode is on, served by the 3.1.2 provider, and fails closed without it
+      # ML-DSA-87 is judged by signing and verifying, not by `crypto:supports/1`, which leaves
+      # mldsa87 out in FIPS mode even where the provider serves it (measured on the signer).
+      - name: FIPS mode is on, served by the ${{ matrix.provider }} provider, ML-DSA-87 ${{ matrix.mldsa }}, and fails closed without it
+        env:
+          PROVIDER: ${{ matrix.provider }}
+          CMVP: ${{ matrix.cmvp }}
+          MLDSA: ${{ matrix.mldsa }}
         run: |
           set -euo pipefail
           erl -noshell -crypto fips_mode true -eval '
@@ -114,17 +140,35 @@ jobs:
             enabled = crypto:info_fips(),
             I = crypto:info(),
             true = maps:get(fips_provider_available, I),
-            "3.1.2" = maps:get(fips_provider_buildinfo, I),
+            Provider = os:getenv("PROVIDER"),
+            Provider = maps:get(fips_provider_buildinfo, I),
             {'"'"'EXIT'"'"', _} = (catch crypto:hash(md5, <<"x">>)),
             <<16#ba7816bf:32, _/binary>> = crypto:hash(sha256, <<"abc">>),
             48 = byte_size(crypto:hash(sha384, <<"abc">>)),
             64 = byte_size(crypto:hash(sha512, <<"abc">>)),
-            io:format("FIPS enabled: provider ~s over ~s~n", ["3.1.2", maps:get(cryptolib_version_linked, I)]),
+            MLDSA = try
+                      {Pub, Priv} = crypto:generate_key(mldsa87, []),
+                      Sig = crypto:sign(mldsa87, none, <<"abc">>, Priv),
+                      true = crypto:verify(mldsa87, none, <<"abc">>, Sig, Pub),
+                      false = crypto:verify(mldsa87, none, <<"abd">>, Sig, Pub),
+                      "offered"
+                    catch _:_ -> "refused"
+                    end,
+            MLDSA = os:getenv("MLDSA"),
+            io:format("FIPS enabled: provider ~s (CMVP #~s) over ~s; ML-DSA-87 ~s~n",
+                      [Provider, os:getenv("CMVP"), maps:get(cryptolib_version_linked, I), MLDSA]),
             halt(0).'
-          if env -u OPENSSL_CONF erl -noshell -crypto fips_mode true -eval 'enabled = crypto:info_fips(), halt(0).'; then
+          # The control starts the application before it asks, as the check above does: without
+          # that, `fips_mode` is never read and the control fails with or without a provider
+          # (measured 2026-11-29: it failed with the provider configured too, so it showed
+          # nothing). It must fail, and for the reason OTP documents: the NIF refuses to load.
+          if out=$(env -u OPENSSL_CONF erl -noshell -crypto fips_mode true -eval '{ok, _} = application:ensure_all_started(crypto), enabled = crypto:info_fips(), halt(0).' 2>&1); then
             echo "FAIL: fips_mode true gave a working crypto without the provider configuration"; exit 1
           fi
-          echo "negative control: without the provider configuration, crypto does not load"
+          if ! grep -q "load-call unsuccessful" <<<"$out"; then
+            echo "FAIL: the control failed, but not because the crypto NIF refused to load:"; echo "$out"; exit 1
+          fi
+          echo "negative control: without the provider configuration, the crypto NIF does not load"
 
       - name: deps and compile, FIPS mode off
         run: |
