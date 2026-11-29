@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# THE ADVISORY WATCH: the lock on main, held every week to every advisory published against it,
+# by two readers. A lock goes bad by the calendar alone: nothing in this tree moves when a
+# dependency publishes an advisory, and the gate's audit runs only on a push or a pull request.
+# From late October to 2026-11-29 main's lock carried fourteen published advisories (bandit
+# 1.13.1, plug 1.20.3, plug_crypto 2.2.0) and nobody was told: only Dependabot's pull requests
+# went red, and a red pull request alerts nobody.
+#
+# Two readers, because neither sees everything:
+#   - tools/audit.sh: `mix hex.audit`, retired packages and OSV's advisories (the EEF CNA's
+#     among them, which a package's repository may never publish);
+#   - tools/advisory_watch.exs: each locked package's own GitHub repository's published
+#     advisories, held to the locked version, each finding saying whether OSV has it yet.
+#     Bandit's GHSA-j9wq-h5xx-5qx5 and GHSA-fmr8-qrvr-4ww5 were in its repository and not in
+#     OSV for 1.13.1 on 2026-11-29: the audit alone passed a lock both cover.
+#
+# NOT A REQUIRED CHECK, BY DESIGN, as the flake hunt: it runs on a schedule and by hand, never
+# on a push or a pull request (the gate's own audit covers those). A finding is a failed
+# scheduled run, which GitHub reports to the maintainer; its log names each advisory, its
+# range and the version that fixes it.
+
+name: advisory-watch
+
+on:
+  schedule:
+    - cron: "47 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    name: Advisory watch - the lock against OSV and each dependency's repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "28"
+          elixir-version: "1.18"
+      - run: mix deps.get
+      - name: the range reader against fixed cases (offline)
+        run: elixir tools/advisory_watch.exs --self-test
+      - name: the audit (OSV, retired packages)
+        id: audit
+        continue-on-error: true
+        run: bash tools/audit.sh
+      - name: each dependency's repository advisories
+        id: repos
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: elixir tools/advisory_watch.exs
+      - name: the verdict, both readers measured and clean
+        env:
+          AUDIT: ${{ steps.audit.outcome }}
+          REPOS: ${{ steps.repos.outcome }}
+        run: |
+          echo "audit: ${AUDIT}; repositories: ${REPOS}"
+          [ "${AUDIT}" = "success" ] && [ "${REPOS}" = "success" ]

@@ -11,6 +11,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added: a weekly advisory watch on main (instruments; no public entry)
+
+- `.github/workflows/advisory-watch.yml` reads the lock on `main` every Monday, and by hand,
+  with two readers: `mix hex.audit` (OSV and retired packages, `tools/audit.sh`), and
+  `tools/advisory_watch.exs`, which reads each locked package's GitHub repository's published
+  advisories and holds the locked version to each one's range. The second exists because OSV
+  imports a repository's advisory some time after the repository publishes it: on 2026-11-29 two
+  of Bandit's advisories against 1.13.1 were in its repository and not in OSV, so the audit
+  alone passed a lock they cover. Each finding says whether OSV has it yet. A finding is a failed
+  scheduled run, which GitHub reports to the maintainer; it never runs on a push or a pull
+  request, where the gate's own audit runs.
+
 ## [0.11.0] - 2026-11-29
 
 Freeze-readiness, and a security floor. Two documented breaks, each with how to tell whether

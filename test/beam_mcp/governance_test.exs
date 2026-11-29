@@ -124,6 +124,20 @@ defmodule BeamMCP.GovernanceTest do
     refute triggers =~ ~r/^\s+(push|pull_request)/m
   end
 
+  # The lock goes bad by the calendar, not by a commit: the advisory watch is the one run that
+  # reads it on main when nothing is pushed, and it must read both sources (G-164's lift).
+  test "the advisory watch runs weekly, never on a push or a pull request, and reads both the audit and each repository" do
+    wf = File.read!(".github/workflows/advisory-watch.yml")
+    [triggers, _] = String.split(wf, ~r/^permissions:/m, parts: 2)
+
+    assert triggers =~ ~r/^\s+schedule:/m
+    refute triggers =~ ~r/^\s+(push|pull_request)/m
+    assert wf =~ "run: bash tools/audit.sh"
+    assert wf =~ "run: elixir tools/advisory_watch.exs --self-test"
+    assert wf =~ ~r/run: elixir tools\/advisory_watch\.exs\s*$/m
+    assert wf =~ ~r/\[ "\$\{AUDIT\}" = "success" \] && \[ "\$\{REPOS\}" = "success" \]/
+  end
+
   test "every workflow declares top-level permissions, and write permissions live on the job that needs them" do
     for wf <- @workflows do
       text = File.read!(wf)
