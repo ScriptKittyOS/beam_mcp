@@ -75,19 +75,15 @@ if Code.ensure_loaded?(Plug) do
         given what remains, so a client that has sent its headers and then drips the body is
         answered `408` when it lapses, however many bytes arrived and however the adapter splits
         the reads (over HTTP/2 the adapter's reader is asked for less than one frame, so every
-        DATA frame, an empty one included, returns to this clock; a stream kept open by
-        WINDOW_UPDATE frames alone is held past the deadline by the adapter's own wait, which
-        nothing outside it can end through an interface the adapter offers: one frame per
-        deadline holds a stream process indefinitely, and whatever body then comes is refused;
-        each frame costs the client thirteen bytes and the host nothing accumulated. An
-        exception the adapter raises (on `Bandit` 1.13, a HEADERS without END_STREAM in the
-        middle of a body, a malformed request) is handed back to the adapter, which resets the
-        stream; it is not answered as `-32603`. The threat model states the residue, and the
-        two `Bandit` listener options that bound the
-        exposure: `http_2_options: [default_local_settings: [max_concurrent_streams: n]]`
-        caps the held streams per connection, `http_2_options: [enabled: false]` removes
-        HTTP/2 from the listener). That per-stream hold the adapter owns is bounded in
-        DURATION here by `:connection_timeout` below. A body must declare its
+        DATA frame, an empty one included, returns to this clock; a control frame does not hold
+        the read: on `Bandit` 1.15, this package's floor, a stream fed WINDOW_UPDATE, PING,
+        SETTINGS or PRIORITY frames while its body is owed is answered `408` at the deadline,
+        where before 1.14 a WINDOW_UPDATE re-armed the adapter's own wait and held the stream
+        past it. An exception the adapter raises (a HEADERS without END_STREAM in the middle of
+        a body, a malformed request) is handed back to the adapter, which resets the stream; it
+        is not answered as `-32603`. The adapter caps the streams per connection itself, 500 by
+        default, set with `http_2_options: [default_local_settings: [max_concurrent_streams: n]]`;
+        `http_2_options: [enabled: false]` removes HTTP/2 from the listener). A body must declare its
         length; `transfer-encoding: chunked` is refused with `411` before the read, since a
         chunked body is read chunk by chunk on a per-chunk clock that no deadline above it can
         bound. The `408` is this Plug's
@@ -95,20 +91,22 @@ if Code.ensure_loaded?(Plug) do
         with the response); nothing is written to the host's log for it: the adapter's own
         error-level line at its read timeout no longer fires, since the deadline is this Plug's.
       * `:connection_timeout`: positive integer, milliseconds, default twice `:read_timeout`.
-        The whole-body deadline above is a stream's; over HTTP/2 a stream held open by control
-        frames alone cannot be ended from outside the adapter, but its **connection** can. When
-        a body read has been blocked this long and nothing else on the connection is still
-        within its own body deadline, the connection is closed with a `GOAWAY` the client can
-        read (an OTP `GenServer.stop` on the socket handler, not a forged adapter message or a
-        reset). So the residue the adapter owns is bounded in duration by this option and in
-        count by `http_2_options`'s `max_concurrent_streams`. The cost is per connection: the
-        client's other legitimate streams still open on that connection end with it, so a host
-        multiplexing streams that outlive one body read raises this. Twice the read deadline by
-        default: one for the body to arrive, a second before a still-blocked read is taken for a
-        hold. A DoS control, and the host's to set: longer behind
-        a slow link, shorter facing the open internet. The default is a chosen number with its
-        reasoning beside the constant, not the adapter's default (which it was, unstated, for
-        two releases).
+        The whole-body deadline above is a stream's; this one is the stream's **connection**'s,
+        over HTTP/2. When a body read has been waiting this long and nothing else on the
+        connection is still within its own body deadline, the connection is closed with a
+        `GOAWAY` the client can read (an OTP `GenServer.stop` on the socket handler, not a
+        forged adapter message or a reset). It was built for an adapter that held a stream's
+        read past the read deadline, which no interface the adapter offers could end; on
+        `Bandit` 1.15 no client behaviour measured does, so at the default the read ends first
+        and this stands down. It stays as a backstop against an adapter that holds a read again,
+        and as a bound a host can set below `:read_timeout` to close a connection whose body is
+        still owed sooner than the stream's own `408` would come. The cost is per connection:
+        the client's other legitimate streams still open on that connection end with it, so a
+        host multiplexing streams that outlive one body read raises this. Twice the read
+        deadline by default: one for the body to arrive, a second before a still-waiting read is
+        taken for a hold. A DoS control, and the host's to set. The default is a chosen number
+        with its reasoning beside the constant, not the adapter's default (which it was,
+        unstated, for two releases).
 
     The bytes are the ones the client sent, not a re-encoding of them. A signature covers
     bytes, so handing a hook `Jason.encode!(Jason.decode!(body))` would break every correct
@@ -744,11 +742,13 @@ if Code.ensure_loaded?(Plug) do
 
     defp read_body_bounded(conn, read_timeout, connection_timeout) do
       deadline = System.monotonic_time(:millisecond) + read_timeout
-      # Over HTTP/2 the read can be held past its deadline by control frames alone, which no
-      # clock in this loop can end (029a's residue: the adapter's receive is not ours to
-      # interrupt). The connection is, though: a watchdog closes it at the connection deadline
-      # if the read is still blocked and nothing else on the connection is still within its
-      # own deadline. Armed only over HTTP/2; over HTTP/1 the loop below bounds every read.
+      # Over HTTP/2 the adapter's receive is not ours to interrupt (029a). Before Bandit 1.14
+      # control frames alone held it past its deadline; on 1.15, the floor, none measured does.
+      # The connection can be ended, though: a watchdog closes it at the connection deadline if
+      # the read is still waiting and nothing else on the connection is still within its own
+      # deadline -- a backstop against an adapter that holds the read again, and a bound a host
+      # can set below the read deadline. Armed only over HTTP/2; over HTTP/1 the loop below
+      # bounds every read.
       watchdog = arm_connection_watchdog(conn, connection_timeout)
 
       try do
@@ -813,7 +813,7 @@ if Code.ensure_loaded?(Plug) do
     # stream records its own connection deadline in its process dictionary and spawns a
     # watchdog that closes the whole connection at the connection deadline IF the read is
     # still blocked and no other stream on the connection is still within its own deadline.
-    # Over HTTP/1 there is no residue -- the loop bounds every read -- so nothing is armed.
+    # Over HTTP/1 the loop bounds every read, so nothing is armed.
     defp arm_connection_watchdog(conn, connection_timeout) do
       if http_protocol(conn) == :"HTTP/2" and is_integer(connection_timeout) do
         arm_watchdog_on(connection_pid(), connection_timeout)
@@ -939,25 +939,19 @@ if Code.ensure_loaded?(Plug) do
     # remains". A body at the cap is then refused by the size rule on the next frame, or
     # accepted when the stream ends.
     #
-    # What this cannot reach: a frame that carries no DATA. A WINDOW_UPDATE re-arms the
-    # adapter's own wait for the whole of what this call gave it -- one such frame per
-    # deadline holds the stream indefinitely -- and that wait is a
-    # receive on the adapter's messages that nothing outside it can end through an interface
-    # the adapter offers. Two levers exist and both are declined: forging the adapter's own
+    # What this cannot reach: a frame that carries no DATA. Its effect on the read is the
+    # adapter's, inside a receive that nothing outside it can end through an interface the
+    # adapter offers. Two levers exist and both are declined: forging the adapter's own
     # message into the stream process's mailbox couples this package to a private protocol
     # that a release of the adapter can change silently; ending the stream process gives the
-    # client no answer at all (the adapter forgets the stream and drops its frames). So a
-    # stream kept open by control frames alone is held by the adapter past the deadline, and
-    # whatever body comes is refused here, since the clock is read on return. A WINDOW_UPDATE
-    # is thirteen bytes and nothing accumulates. (A HEADERS without END_STREAM -- a malformed
-    # request under RFC 9113, 8.1 -- was the second such frame until `Bandit` 1.13, which now
-    # raises a stream error for it; `adapter/1` hands that back to the adapter, which resets
-    # the stream.) The host's cost is one stream process held for as long as the frames
-    # keep coming, up to the adapter's streams-per-connection setting -- but bounded in
-    # DURATION by the connection watchdog above: the stream itself cannot be ended from
-    # outside the adapter, so at the connection deadline the whole connection is closed with
-    # a GOAWAY. The threat model states the residue as the adapter's, with tests that fail
-    # the day the adapter honours the deadline it is given.
+    # client no answer at all (the adapter forgets the stream and drops its frames). Before
+    # `Bandit` 1.14 a WINDOW_UPDATE re-armed the adapter's wait for the whole of what this call
+    # gave it, so one such frame per deadline held the stream indefinitely (and a HEADERS
+    # without END_STREAM did the same until 1.13, which now raises a stream error for it that
+    # `adapter/1` hands back). 1.14 bounds the read by the timeout given (GHSA-p2qv-vx88-385x),
+    # and on 1.15, this package's floor, WINDOW_UPDATE, PING, SETTINGS and PRIORITY frames were
+    # each measured answered at the deadline; tests pin each, so an adapter release that holds
+    # the read again fails the gate. The connection watchdog above stays as the backstop.
     defp piece_length(true, size), do: min(@read_piece, @max_body_bytes - size)
     defp piece_length(false, _size), do: -1
 

@@ -364,20 +364,18 @@ the connection is clean, and an ordinary response is possible.
   less than one frame, so every DATA frame, an empty one included, returns to this clock).
   Measured through a real `Bandit` listener: `408` at 300, 301, 327 ms for a 300 ms deadline
   and 1,500, 1,500, 1,501 ms for 1,500 ms; over HTTP/2 a twenty-frame drip answered at the
-  deadline. One residue is the adapter's, stated on the threat model's row with its cost: over
-  HTTP/2 a stream kept open by WINDOW_UPDATE frames alone is held past the deadline by the
-  adapter's own wait, which nothing outside it can end through an interface the adapter
-  offers: one frame per deadline holds a stream process indefinitely, whatever body then
-  comes is refused, and each frame costs thirteen bytes with nothing accumulated. (A HEADERS
-  without END_STREAM held a stream the same way until `Bandit` 1.13, which resets the stream
-  as a malformed request; this transport hands that error back to the adapter rather than
-  answering it.) The stream is the adapter's to
-  end, but the **connection** is this package's: `connection_timeout:` (default twice
-  `read_timeout`) closes a connection whose body read has been held that long, with nothing
-  else on it still within its own deadline, using a `GOAWAY` the client can read, so the
-  residue is bounded in duration by this package and in count by `max_concurrent_streams`,
-  and its cost is per connection (the client's other streams still open on it end with the
-  `GOAWAY`; a host multiplexing long streams raises `connection_timeout`).
+  deadline. A control frame does not hold the read: on `Bandit` 1.15, this package's floor, a
+  stream fed WINDOW_UPDATE, PING, SETTINGS or PRIORITY frames while its body is owed is answered
+  `408` at the deadline (measured 2026-11-29, 301 to 329 ms for 300), and a HEADERS without
+  END_STREAM is reset as a malformed request, an error this transport hands back to the adapter
+  rather than answering it. Before `Bandit` 1.14 a WINDOW_UPDATE re-armed the adapter's own wait
+  and held a stream past the deadline, the residue the threat model's row recorded; a test per
+  frame kind now pins the bound. `connection_timeout:` (default twice `read_timeout`) closes a
+  connection whose body read is still waiting at that deadline, with nothing else on it still
+  within its own, using a `GOAWAY` the client can read: the backstop against an adapter that
+  holds a read again, and a bound you can set below `read_timeout`. Its cost is per connection
+  (the client's other streams still open on it end with the `GOAWAY`; a host multiplexing long
+  streams raises `connection_timeout`).
   The `408` is this package's refusal: the JSON-RPC error object
   every refusal carries, with `connection: close` over HTTP/1.1 as for every refusal issued
   before the body is read (over HTTP/2 the stream ends with the response; the header would be a
