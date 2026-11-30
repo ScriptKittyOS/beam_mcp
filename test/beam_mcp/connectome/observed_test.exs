@@ -45,6 +45,10 @@ defmodule BeamMCP.Connectome.ObservedTest do
     {name, pid}
   end
 
+  # The collector's handler id: one per incarnation, `{Observed, name, ref}`.
+  defp handler_of?({Observed, name, _ref}, name), do: true
+  defp handler_of?(_id, _name), do: false
+
   defp server(dispatch) do
     Server.new(dispatch: dispatch, catalog: Catalog, server_name: @server_name)
   end
@@ -126,7 +130,7 @@ defmodule BeamMCP.Connectome.ObservedTest do
       # table on the next call and be detached by telemetry with an error logged -- found
       # when a test's collectors outlived their tests.
       ids = Enum.map(:telemetry.list_handlers([:beam_mcp, :dispatch, :stop]), & &1.id)
-      refute {Observed, name} in ids
+      refute Enum.any?(ids, &handler_of?(&1, name))
     end
   end
 
@@ -169,7 +173,7 @@ defmodule BeamMCP.Connectome.ObservedTest do
       assert {:ok, %Graph{nodes: [], edges: []}} = Observed.snapshot(name)
 
       ids = Enum.map(:telemetry.list_handlers([:beam_mcp, :dispatch, :stop]), & &1.id)
-      assert Enum.count(ids, &(&1 == {Observed, name})) == 1
+      assert Enum.count(ids, &handler_of?(&1, name)) == 1
 
       call(server(ok_dispatch()), :echo)
       assert {:ok, %Graph{edges: [%Edge{weight: 1}]}} = Observed.snapshot(name)
@@ -203,7 +207,7 @@ defmodule BeamMCP.Connectome.ObservedTest do
       assert Observed.snapshot(name) == {:error, :not_started}
       assert {_, %{"result" => %{"isError" => false}}} = call(state, :echo)
       ids = Enum.map(:telemetry.list_handlers([:beam_mcp, :dispatch, :stop]), & &1.id)
-      refute {Observed, name} in ids
+      refute Enum.any?(ids, &handler_of?(&1, name))
       assert {_, %{"result" => %{"isError" => false}}} = call(state, :echo)
 
       # The restart lands; the new collector counts from no rows, with one handler.
@@ -227,7 +231,59 @@ defmodule BeamMCP.Connectome.ObservedTest do
       call(state, :echo)
       assert {:ok, %Graph{edges: [%Edge{weight: 1}]}} = Observed.snapshot(name)
       ids = Enum.map(:telemetry.list_handlers([:beam_mcp, :dispatch, :stop]), & &1.id)
-      assert Enum.count(ids, &(&1 == {Observed, name})) == 1
+      assert Enum.count(ids, &handler_of?(&1, name)) == 1
+    end
+
+    test "a late detach of the dead incarnation's handler does not take the restarted collector's" do
+      # A dispatching process that raised in the dead collector's handler has telemetry detach
+      # that handler by id; that detach can land after the restart attached again. Under one
+      # shared id it removed the new handler, and the live collector counted nothing.
+      name = :"#{__MODULE__}.late_#{System.unique_integer([:positive])}"
+      {:ok, sup} = Supervisor.start_link([{Observed, name: name}], strategy: :one_for_one)
+      Process.unlink(sup)
+      on_exit(fn -> if Process.alive?(sup), do: Supervisor.stop(sup) end)
+
+      handler = fn ->
+        Enum.find(
+          :telemetry.list_handlers([:beam_mcp, :dispatch, :stop]),
+          &handler_of?(&1.id, name)
+        )
+      end
+
+      old = handler.().id
+      pid = Process.whereis(name)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+      new_pid =
+        Enum.find_value(1..100, fn _ ->
+          Process.sleep(10)
+          p = Process.whereis(name)
+          if p && p != pid, do: p
+        end)
+
+      _ = :sys.get_state(new_pid)
+      :telemetry.detach(old)
+
+      assert %{id: new} = handler.()
+      refute new == old
+      call(server(ok_dispatch()), :echo)
+      assert {:ok, %Graph{edges: [%Edge{weight: 1}]}} = Observed.snapshot(name)
+    end
+
+    test "a tool named with a match-spec atom is counted like any other, and the collector stays attached" do
+      {name, _pid} = start_collector()
+      from = {:server, "s"}
+
+      for tool <- [:_, :"$1", :plain], d <- [5, 9, 7] do
+        assert :ok = Observed.observe(name, from, {:tool, "s", tool}, :invoke, d)
+      end
+
+      rows =
+        Map.new(Observed.rows(name), fn {{_, {:tool, _, t}, _}, c, s, m} -> {t, {c, s, m}} end)
+
+      assert rows == %{_: {3, 21, 9}, "$1": {3, 21, 9}, plain: {3, 21, 9}}
     end
 
     @tag :hot_reload
@@ -255,7 +311,7 @@ defmodule BeamMCP.Connectome.ObservedTest do
       assert Process.alive?(pid)
       assert {:ok, %Graph{edges: [%Edge{weight: 502}]}} = Observed.snapshot(name)
       ids = Enum.map(:telemetry.list_handlers([:beam_mcp, :dispatch, :stop]), & &1.id)
-      assert Enum.count(ids, &(&1 == {Observed, name})) == 1
+      assert Enum.count(ids, &handler_of?(&1, name)) == 1
     end
 
     test "the handler runs in the dispatching process, never in the owner" do

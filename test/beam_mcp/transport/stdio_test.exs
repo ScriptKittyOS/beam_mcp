@@ -59,6 +59,68 @@ defmodule BeamMCP.Transport.StdioTest do
   defp request(id, method),
     do: Jason.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method}) <> "\n"
 
+  # A real pipe into a separate `elixir` process: the device a host's stdio server has, in the
+  # mode Elixir starts it in under -noshell (unicode). The StringIO above is latin1 and cannot
+  # show what that mode does to bytes. Before the transport put the device in byte mode, the
+  # first request here was answered -32700, the second was lost with the buffer, and every
+  # non-ASCII byte out was encoded twice.
+  @tag timeout: 60_000
+  test "over a real pipe, non-ASCII bytes travel both ways unchanged and no request is lost" do
+    dir =
+      Path.join(System.tmp_dir!(), "beam_mcp-stdio-pipe-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir)
+
+    try do
+      input =
+        Enum.map_join(
+          [
+            %{"jsonrpc" => "2.0", "id" => "caf\u00e9", "method" => "ping"},
+            %{"jsonrpc" => "2.0", "id" => "\u20ac \u2019 \u65e5", "method" => "ping"},
+            %{"jsonrpc" => "2.0", "id" => 3, "method" => "ping"}
+          ],
+          &(Jason.encode!(&1) <> "\n")
+        )
+
+      File.write!(Path.join(dir, "in"), input)
+
+      script = """
+      defmodule PipeCatalog do
+        @behaviour BeamMCP.Catalog
+        def capabilities, do: %{tools: [], resources: [], prompts: []}
+      end
+
+      BeamMCP.Transport.Stdio.run(catalog: PipeCatalog, dispatch: fn _, a, _ -> {:ok, a} end)
+      """
+
+      File.write!(Path.join(dir, "run.exs"), script)
+
+      paths =
+        Mix.Project.build_path()
+        |> Path.join("lib/*/ebin")
+        |> Path.wildcard()
+        |> Enum.flat_map(&["-pa", &1])
+
+      {out, 0} =
+        System.cmd("bash", ["-c", ~s(exec elixir "$@" run.exs < in), "elixir" | paths],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      ids =
+        out
+        |> String.split("\n", trim: true)
+        |> Enum.map(&Jason.decode!/1)
+        |> Enum.map(& &1["id"])
+
+      assert ids == ["caf\u00e9", "\u20ac \u2019 \u65e5", 3], out
+      assert out =~ "caf\u00e9"
+      refute out =~ <<0xC3, 0x83>>, "a byte went out encoded twice"
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
   test "a newline-delimited request gets exactly one newline-delimited response" do
     out = drive(request(1, "initialize"))
 

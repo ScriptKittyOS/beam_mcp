@@ -167,7 +167,7 @@ last sign with a classical algorithm:
 | Build provenance (SLSA) | the tarball's digest, built from the tag by `provenance.yml` | Sigstore: a short-lived ECDSA P-256 certificate, the signature logged in Rekor | a tarball not built from the tagged tree by that workflow |
 | SBOM attestation (CycloneDX) | the same digest | the same | an SBOM that does not describe these bytes |
 | The signed tag | the commit the tarball is built from | the maintainer's OpenPGP key, Ed25519 over SHA-512 | a moved or forged tag |
-| The release signature (from `1.0.0`; `0.13.0` signed after its release) | the checksum and the tarball's SHA-512, in a signed statement | the project's release keys: ML-DSA-87 and ECDSA P-384, both held in AWS KMS | a tarball this project did not release, under any break of the channels above, and, through ML-DSA-87, a quantum adversary |
+| The release signature (from `1.0.0`; `0.13.0` signed after its release) | the checksum and the tarball's SHA-512, in a signed statement | the project's release keys: ML-DSA-87 and ECDSA P-384, both held in AWS KMS | a tarball this project did not release, under a break of hex.pm's registry key or of Sigstore, and, through ML-DSA-87, a quantum adversary; not a compromise of the GitHub accounts that can tag and approve a release (above) |
 
 What follows from the table:
 
@@ -198,8 +198,18 @@ signed after its release. The same keys sign `beam_mcp_signer`'s releases.
 
 The private keys are AWS KMS keys and are never exported. `provenance.yml`'s `sign` job signs
 on a run that claims a release, after the attest job has held the tarball to the bytes hex.pm
-serves. It runs in a GitHub environment that only release tags may use. It reaches KMS through
-GitHub's OIDC token, under a role that may only sign, with each key held to its one algorithm.
+serves. It reaches KMS through GitHub's OIDC token, under a role that may only sign, with each
+key held to its one algorithm.
+
+Who can cause a signature, stated as it is. The job runs in the `release-signing` environment,
+and the role trusts only that environment of this repository and of `beam_mcp_signer`. The
+environment admits only `v*` tags. A tag ruleset lets only the repository admin create, move or
+delete a `v*` tag. Each signing run then waits for approval by a required reviewer: the
+maintainer, or a named second maintainer. So a signature needs the admin's tag and a
+reviewer's approval, both on GitHub. Before 2026-11-30 neither the tag ruleset nor the reviewer
+existed, and any account with push access could have pushed a `v*` tag carrying its own
+workflow (a review lane found it). The signing service's log shows no signature in that time
+other than this project's own runs.
 
 What is signed is a statement of five lines, each ending in a line feed:
 
@@ -233,15 +243,18 @@ gh api "repos/ScriptKittyOS/beam_mcp/attestations/sha256:${d}" --jq '.attestatio
 gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp --bundle signature.bundle.jsonl \
   --predicate-type "$t" --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml
 head -1 signature.bundle.jsonl | jq -r '.dsseEnvelope.payload' | base64 -d | jq '.predicate' > signature.json
-elixir tools/release_signature.exs verify "beam_mcp-${v}.tar" signature.json
+elixir tools/release_signature.exs verify "beam_mcp-${v}.tar" signature.json \
+  --package beam_mcp --version "${v}"
 ```
 
 `gh attestation verify` checks who attested the document: this repository's provenance workflow,
 through Sigstore. `tools/release_signature.exs verify` checks the signatures under the project's
 own keys, independent of GitHub and Sigstore. That second check is the one this section exists for.
 
-`verify` rebuilds the statement from the tarball and takes nothing from the document on trust
-except the signatures. It requires both algorithms unless told otherwise. A reader who relies
+`verify` holds the document's statement to the tarball's own two digests and checks the
+signatures before it reads anything inside the tarball; then the tarball's metadata must name
+the release the signature names. `--package` and `--version` make it refuse any other release,
+so a genuine older release served in a newer one's place does not pass: always give them. It requires both algorithms unless told otherwise. A reader who relies
 on one names only that one, with `--require mldsa87` or `--require ecdsa_p384_sha384`. There is
 no any-of, because a reader who would accept "either" loses the moment someone strips the
 signature they rely on. The tool is `beam_mcp_signer` `0.5.0` from hex.pm, installed through

@@ -434,14 +434,41 @@ defmodule BeamMCP.Schema do
   defp continue_or_halt(:ok), do: {:cont, :ok}
   defp continue_or_halt(error), do: {:halt, error}
 
+  # A refusal's size is bounded whatever the request holds. A path segment is a key the client
+  # chose, so each is shown to at most @segment_max characters, and a list of names stops at
+  # @names_max with a count of the rest. The path's label is built once per refusal, never once
+  # per name: an earlier form spelled the whole path again for every unknown key, so one long
+  # key above many unknown ones made a refusal hundreds of times the size of the request (a
+  # 13 KB body gave 4 MB; at the 1 MiB cap, gigabytes). Labels within the bounds are unchanged.
+  @segment_max 32
+  @names_max 64
+
   defp label([]), do: "arguments"
   defp label(path), do: Enum.reduce(path, "", &segment/2)
 
   defp segment(index, acc) when is_integer(index), do: acc <> "[#{index}]"
-  defp segment(key, ""), do: key
-  defp segment(key, acc), do: acc <> "." <> key
+  defp segment(key, ""), do: short(key)
+  defp segment(key, acc), do: acc <> "." <> short(key)
 
-  defp names(path, keys), do: Enum.map_join(keys, ", ", &label(path ++ [&1]))
+  # The first @segment_max characters, then "…" when anything was cut. String.slice/3 walks
+  # only what it returns, so a long key costs no more than a short one here.
+  defp short(key) do
+    case String.slice(key, 0, @segment_max) do
+      ^key -> key
+      cut -> cut <> "…"
+    end
+  end
+
+  defp names(path, keys) do
+    {shown, rest} = Enum.split(keys, @names_max)
+    prefix = if path == [], do: "", else: label(path) <> "."
+    listed = Enum.map_join(shown, ", ", &(prefix <> short(&1)))
+
+    case length(rest) do
+      0 -> listed
+      n -> listed <> " and #{n} more"
+    end
+  end
 
   # Schema values rendered for a message, whatever JSON they are: a string as itself, anything
   # else as its JSON text (a map or a list in an enum has no to_string/1).

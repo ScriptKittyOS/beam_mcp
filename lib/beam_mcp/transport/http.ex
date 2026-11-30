@@ -752,7 +752,7 @@ if Code.ensure_loaded?(Plug) do
       watchdog = arm_connection_watchdog(conn, connection_timeout)
 
       try do
-        read_by_deadline(conn, deadline, read_timeout, [], 0)
+        read_by_deadline(conn, deadline, read_timeout, "", 0)
       after
         disarm_connection_watchdog(watchdog)
       end
@@ -784,7 +784,7 @@ if Code.ensure_loaded?(Plug) do
             too_large(conn)
 
           {:ok, piece, conn} ->
-            {:ok, IO.iodata_to_binary([acc, piece]), conn}
+            {:ok, acc <> piece, conn}
 
           # More remains. Over the cap, or exactly at it when this read asked for nothing more
           # (a length of zero is the question "is the body complete?", and `:more` is no): 413.
@@ -794,8 +794,13 @@ if Code.ensure_loaded?(Plug) do
           {:more, piece, conn} when length == 0 and byte_size(piece) == 0 and http1 ->
             too_large(conn)
 
+          # The body so far is one binary, appended in place, never an iolist: over HTTP/2 each
+          # DATA frame is a read, and a list cell per frame let a million one-byte frames hold
+          # ~56 MiB under a 1 MiB cap, and empty frames grow the list with nothing counted
+          # against the cap (the class Bandit fixed in its own reader, GHSA-jwh3-j29h-qfmw; a
+          # review lane found it one level up). An appended binary holds the bytes received.
           {:more, piece, conn} ->
-            read_by_deadline(conn, deadline, read_timeout, [acc, piece], size + byte_size(piece))
+            read_by_deadline(conn, deadline, read_timeout, acc <> piece, size + byte_size(piece))
 
           {:error, reason} ->
             {:refused, conn, 400,
@@ -828,7 +833,18 @@ if Code.ensure_loaded?(Plug) do
       deadline = System.monotonic_time(:millisecond) + connection_timeout
       Process.put(@conn_deadline_key, deadline)
       stream = self()
-      watchdog = spawn(fn -> watch_connection(conn_pid, stream, deadline) end)
+
+      # The watchdog monitors its stream: the `after` that disarms it does not run when the
+      # stream is killed (a client that closes the socket mid-read takes the stream down with
+      # the connection, and Bandit's stream process does not trap exits), and an unmonitored
+      # watchdog then lived to the connection deadline, one per such stream, outside every
+      # limit the host sets (a review lane). On the stream's `:DOWN` it stands down.
+      watchdog =
+        spawn(fn ->
+          ref = Process.monitor(stream)
+          watch_connection(conn_pid, stream, ref, deadline)
+        end)
+
       {:armed, watchdog}
     end
 
@@ -873,13 +889,14 @@ if Code.ensure_loaded?(Plug) do
     # returned). Closing is `GenServer.stop(conn, :shutdown)`, which runs the handler's own
     # orderly termination: a GOAWAY(NO_ERROR) the client can read, then the socket closed.
     # The other streams on the connection die with it; that is the stated cost.
-    defp watch_connection(conn_pid, stream, deadline) do
+    defp watch_connection(conn_pid, stream, ref, deadline) do
       wait = deadline - System.monotonic_time(:millisecond)
 
       receive do
         :stand_down -> :ok
+        {:DOWN, ^ref, :process, ^stream, _reason} -> :ok
       after
-        max(wait, 0) -> on_deadline(conn_pid, stream)
+        max(wait, 0) -> on_deadline(conn_pid, stream, ref)
       end
     end
 
@@ -887,12 +904,12 @@ if Code.ensure_loaded?(Plug) do
     # wait longer if a sibling is still within its own deadline. If our own stream finished
     # between the timeout firing and here, its key is gone, `latest_live_deadline` returns nil,
     # and a clean connection is never closed. A deadline still present and past means held.
-    defp on_deadline(conn_pid, stream) do
+    defp on_deadline(conn_pid, stream, ref) do
       now = System.monotonic_time(:millisecond)
 
       case latest_live_deadline(conn_pid) do
         nil -> :ok
-        latest when latest > now -> watch_connection(conn_pid, stream, latest)
+        latest when latest > now -> watch_connection(conn_pid, stream, ref, latest)
         _past -> GenServer.stop(conn_pid, :shutdown, 5_000)
       end
     end

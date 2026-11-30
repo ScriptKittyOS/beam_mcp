@@ -176,6 +176,10 @@ defmodule BeamMCP.ProvenanceTest do
     assert check =~ ".predicateType == $t"
     assert check =~ "--bundle signature.bundle.jsonl"
     assert check =~ ~s(tools/release_signature.exs verify "${TARBALL}" "signature-${i}.json")
+    # The check binds the release it expects, so a genuine older release cannot pass for this one.
+    assert check =~ ~s(--package "${PACKAGE}" --version "${VERSION}")
+    assert check =~ "PACKAGE: beam_mcp\n"
+    assert File.read!("docs/provenance.md") =~ ~s(--package beam_mcp --version "${v}")
 
     page = File.read!("docs/provenance.md")
     [_, type] = Regex.run(~r/PREDICATE_TYPE: (\S+)/, sign)

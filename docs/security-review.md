@@ -40,12 +40,14 @@ found. "Held" needs a reason, not a tick.
    a hook, and read what the client and the log receive.
 6. **Cryptography and keys.** One `:crypto.hash/2` site, SHA-2 only, no key named under `lib/`
    (`docs/crypto-posture.md`); the signer seam passes bytes out and a signature in, nothing else.
-7. **The opt-in parts.** The tracer and the observed collector: limits required and enforced,
+7. **The opt-in parts.** The tracer and the observed collector: limits validated (defaulted when not given) and enforced,
    nothing left behind after `stop/0`, no payload byte in an edge.
 8. **Supply chain and release.** `mix.lock` against `mix hex.audit` and the advisories for each
    dependency; workflow permissions and pinned actions; the release tarball rebuilt with
    `tools/release_tarball.sh` and compared with hex.pm's checksum and the attestation
-   (`docs/provenance.md`).
+   (`docs/provenance.md`); the release signature: who can cause one (the tag ruleset, the
+   `release-signing` environment and its reviewers, the role's trust), and whether
+   `tools/release_signature.exs verify` checks what a consumer relies on.
 9. **The pages.** Does each row of the threat model and each argument in the assurance case
    still describe the code? A row that no longer holds is a finding.
 

@@ -224,6 +224,33 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       assert {:dispatched, %{opts: %{"mode" => "safe"}, q: "abc", tags: ["x"]}} = dispatched()
     end
 
+    # A refusal is bounded whatever the request holds. It once spelled the whole client-chosen
+    # path again for every unknown key: one long key above many unknown ones made a 13 KB body
+    # build a 4 MB refusal, and a body at the 1 MiB cap gigabytes (a review lane, measured).
+    test "a refusal's size does not grow with the request: long keys are cut, long lists counted" do
+      schema = %{
+        "type" => "object",
+        "additionalProperties" => %{
+          "type" => "object",
+          "properties" => %{},
+          "additionalProperties" => false
+        }
+      }
+
+      long = String.duplicate("k", 4_000)
+      inner = Map.new(1..1_000, &{"p#{String.pad_leading(Integer.to_string(&1), 4, "0")}", 0})
+      assert {:error, reason} = BeamMCP.Schema.validate(%{long => inner}, schema)
+
+      assert byte_size(reason) < 8_000, "a #{byte_size(reason)}-byte refusal"
+      assert reason =~ String.duplicate("k", 32) <> "….p0001"
+      refute reason =~ String.duplicate("k", 33)
+      assert reason =~ ~r/ and 936 more$/
+
+      # Within the bounds a refusal reads exactly as it always has.
+      assert {:error, "unknown properties: a.x, a.y"} =
+               BeamMCP.Schema.validate(%{"a" => %{"x" => 1, "y" => 2}}, schema)
+    end
+
     test "additionalProperties as a schema checks every undeclared property, naming its path" do
       schema = %{
         "type" => "object",

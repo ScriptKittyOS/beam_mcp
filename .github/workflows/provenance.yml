@@ -314,6 +314,8 @@ jobs:
       contents: read
       attestations: read
     env:
+      PACKAGE: beam_mcp
+      VERSION: ${{ needs.attest.outputs.version }}
       TARBALL: beam_mcp-${{ needs.attest.outputs.version }}.tar
       SHA256: ${{ needs.attest.outputs.sha256 }}
       PREDICATE_TYPE: https://github.com/ScriptKittyOS/beam_mcp/blob/main/docs/provenance.md#the-release-signature
@@ -352,5 +354,6 @@ jobs:
           while IFS= read -r bundle; do
             i=$((i + 1))
             printf '%s' "${bundle}" | jq -r '.dsseEnvelope.payload' | base64 -d | jq '.predicate' > "signature-${i}.json"
-            elixir tools/release_signature.exs verify "${TARBALL}" "signature-${i}.json"
+            elixir tools/release_signature.exs verify "${TARBALL}" "signature-${i}.json" \
+              --package "${PACKAGE}" --version "${VERSION}"
           done < signature.bundle.jsonl
