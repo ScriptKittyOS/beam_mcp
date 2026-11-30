@@ -40,14 +40,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { leg: floor,  otp: "27", elixir: "1.17", os: ubuntu-24.04, version-type: loose }
-          - { leg: pinned, otp: "28", elixir: "1.18", os: ubuntu-24.04, version-type: loose }
-          - { leg: head,   otp: "29", elixir: "1.20", os: ubuntu-24.04, version-type: loose }
-          - { leg: box,    otp: "28.5.0.9", elixir: "1.20.4", os: ubuntu-26.04-arm, version-type: strict }
+          # The gate's four pairs, `pq` included (gate.yml says what it requires of each leg).
+          - { leg: floor,  otp: "27", elixir: "1.17", os: ubuntu-24.04, version-type: loose, pq: "" }
+          - { leg: pinned, otp: "28", elixir: "1.18", os: ubuntu-24.04, version-type: loose, pq: "" }
+          - { leg: head,   otp: "29", elixir: "1.20", os: ubuntu-24.04, version-type: loose, pq: "" }
+          - { leg: box,    otp: "28.5.0.9", elixir: "1.20.4", os: ubuntu-26.04-arm, version-type: strict, pq: "all" }
     env:
       # Through the environment, never inline in a script: the input is the dispatcher's text,
       # and tools/flake_hunt.sh refuses anything but a positive integer.
       RUNS: ${{ inputs.runs || '10' }}
+      PQ_TLS_REQUIRED: ${{ matrix.pq }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1

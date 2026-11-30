@@ -6,7 +6,56 @@
 # once the reload tests landed). Under cover those tests are excluded -- the gate runs the
 # plain suite, where they run -- so the coverage record keeps the modules they reload.
 cover? = Code.ensure_loaded?(:cover) and :cover.modules() != []
-ExUnit.start(exclude: if(cover?, do: [:hot_reload], else: []))
+# Post-quantum TLS (test/beam_mcp/transport/pq_tls_test.exs) runs for each key-exchange group this
+# runtime really completes a TLS 1.3 handshake with, asked by trying one on the loopback: not by
+# `:ssl.groups/0`, which in FIPS mode under a provider without ML-KEM (3.1.2) still lists the ML-KEM
+# groups, and the handshake then exits (measured 2026-11-30). `:pq_tls` is X25519MLKEM768 (OTP 28
+# linked to OpenSSL 3.5 or later, outside FIPS mode: X25519 is not an approved algorithm);
+# `:pq_tls_cnsa` is SecP384r1MLKEM1024 and ML-KEM-1024, CNSA 2.0's ML-KEM parameter set, which
+# also work in FIPS mode under provider 3.5.9. With PQ_TLS_REQUIRED=cnsa (the FIPS leg's 3.5.9
+# rows) or =all (CI's box leg: both, and the OpenSSL command too), a runtime without them is
+# refused here, so those legs cannot pass by excluding the tests.
+{:ok, _} = Application.ensure_all_started(:ssl)
+pq_works = &BeamMCP.Test.PQTLS.handshake?/1
+pq_tls? = pq_works.([:x25519mlkem768])
+pq_tls_cnsa? = pq_works.([:secp384r1mlkem1024]) and pq_works.([:mlkem1024])
+
+pq_required = System.get_env("PQ_TLS_REQUIRED", "")
+
+if pq_required in ["cnsa", "all"] and not pq_tls_cnsa?,
+  do:
+    raise(
+      "PQ_TLS_REQUIRED=#{pq_required} and ML-KEM-1024 does not complete a handshake here: refused"
+    )
+
+if pq_required == "all" and not pq_tls?,
+  do: raise("PQ_TLS_REQUIRED=all and X25519MLKEM768 does not complete a handshake here: refused")
+
+# The independent check through OpenSSL's own client needs an `openssl` command of 3.5 or later
+# (OPENSSL_CLI, or the first `openssl` on the path).
+openssl_cli? =
+  with path when is_binary(path) <-
+         System.get_env("OPENSSL_CLI") || System.find_executable("openssl"),
+       {"OpenSSL " <> version, 0} <- System.cmd(path, ["version"], stderr_to_stdout: true),
+       [major, minor | _] <-
+         version |> String.split([".", " "]) |> Enum.take(2) |> Enum.map(&Integer.parse/1),
+       {ma, _} <- major,
+       {mi, _} <- minor do
+    ma > 3 or (ma == 3 and mi >= 5)
+  else
+    _ -> false
+  end
+
+if pq_required == "all" and not openssl_cli?,
+  do: raise("PQ_TLS_REQUIRED=all and no OpenSSL 3.5 or later command is found: refused")
+
+ExUnit.start(
+  exclude:
+    if(cover?, do: [:hot_reload], else: []) ++
+      if(pq_tls?, do: [], else: [:pq_tls]) ++
+      if(pq_tls_cnsa?, do: [], else: [:pq_tls_cnsa]) ++
+      if(openssl_cli?, do: [], else: [:openssl_cli])
+)
 
 # The gate's `properties` step runs the property tests alone at a generation count it sets
 # through PROPERTY_RUNS (tools/gate.sh); the plain suite keeps StreamData's default of 100.

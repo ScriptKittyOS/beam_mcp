@@ -67,8 +67,12 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
         provider: ["3.5.9", "3.1.2"]
         include:
-          - { provider: "3.5.9", cmvp: "5586", mldsa: "offered" }
-          - { provider: "3.1.2", cmvp: "4985", mldsa: "refused" }
+          # `pq`: under 3.5.9 (ML-KEM approved) the CNSA 2.0 post-quantum TLS tests must run
+          # (SecP384r1MLKEM1024, ML-KEM-1024; X25519 is not approved, so X25519MLKEM768 is not
+          # offered in FIPS mode). Under 3.1.2 OTP still lists the ML-KEM groups but the handshake
+          # exits; the tests ask by trying and do not run there.
+          - { provider: "3.5.9", cmvp: "5586", mldsa: "offered", pq: "cnsa" }
+          - { provider: "3.1.2", cmvp: "4985", mldsa: "refused", pq: "" }
     timeout-minutes: 45
     env:
       # Fixed absolute paths: the rpath, OpenSSL's MODULESDIR and OTP's ROOTDIR are baked in.
@@ -177,9 +181,19 @@ jobs:
           mix deps.get
           MIX_ENV=test mix compile
 
+      # OpenSSL's own client, for the post-quantum TLS tests' independent check: this job's 3.5.9
+      # command, through a wrapper so its library path reaches only it.
+      - name: the OpenSSL command the post-quantum TLS tests use
+        run: |
+          printf '#!/bin/sh\nLD_LIBRARY_PATH=%s/lib exec %s/bin/openssl "$@"\n' "$P" "$P" > "$RUNNER_TEMP/openssl"
+          chmod +x "$RUNNER_TEMP/openssl"
+          "$RUNNER_TEMP/openssl" version
+          echo "OPENSSL_CLI=$RUNNER_TEMP/openssl" >> "$GITHUB_ENV"
+
       - name: the suite, in FIPS mode, asserted in the same VM before any test runs
         env:
           ELIXIR_ERL_OPTIONS: "-crypto fips_mode true"
+          PQ_TLS_REQUIRED: ${{ matrix.pq }}
         run: >
           elixir
           -e 'Application.load(:crypto)'
