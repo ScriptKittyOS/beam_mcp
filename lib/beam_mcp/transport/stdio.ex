@@ -66,7 +66,29 @@ defmodule BeamMCP.Transport.Stdio do
   def run(opts \\ []) do
     {server, server_opts} = Keyword.pop(opts, :server, Server)
     validate_server!(server)
+    byte_exact!()
     loop(server, server.new(server_opts))
+  end
+
+  # The wire is bytes, so the device is put in latin1 mode, the one in which `IO.binread/2` and
+  # `IO.binwrite/2` move bytes unchanged. Elixir starts standard I/O in unicode mode under
+  # `-noshell` (`elixir`, `mix run`, a release), and on such a device a binread of UTF-8 input
+  # returns one latin1 byte per character, refuses a character above U+00FF with
+  # `{:error, {:no_translation, :unicode, :latin1}}` and drops the buffered rest, and a
+  # binwrite encodes every non-ASCII byte twice: "é" left as c3 83 c2 a9. Tests had driven a
+  # latin1 StringIO, so they never saw it; a real pipe did (a review lane, measured). A device
+  # that cannot be put in latin1 mode is refused before the first read, not served wrongly.
+  defp byte_exact! do
+    case :io.setopts(:standard_io, encoding: :latin1) do
+      :ok ->
+        _ = :io.setopts(:standard_error, encoding: :latin1)
+        :ok
+
+      {:error, reason} ->
+        raise ArgumentError,
+              "BeamMCP.Transport.Stdio needs standard I/O in byte mode (encoding: :latin1); " <>
+                "the device refused: #{inspect(reason)}"
+    end
   end
 
   defp validate_server!(server) do

@@ -247,4 +247,6 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
    environment, which only a `v*` tag may use, and signs the tarball's statement with both
    release keys through GitHub's OIDC token; `check-signature` fetches and verifies it as a
    consumer would. Both must be green. A red `sign` job is re-run on the same tag; nothing is
-   re-tagged.
+   re-tagged. From 2026-11-30 the `sign` job **waits for approval** by a required reviewer (the
+   owner, or the named second maintainer): approve it under the run's "Review deployments". Only the admin can
+   push a `v*` tag (the "release tags (v*)" ruleset).

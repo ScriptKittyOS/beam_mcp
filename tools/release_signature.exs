@@ -6,12 +6,15 @@
 # project's release keys and checked under a policy that names every algorithm that must verify.
 #
 #     elixir tools/release_signature.exs verify PACKAGE-VERSION.tar SIGNATURE.json [--require SCHEMES]
+#                                               [--package NAME --version VERSION]
 #     elixir tools/release_signature.exs statement PACKAGE-VERSION.tar
 #     elixir tools/release_signature.exs sign PACKAGE-VERSION.tar PACKAGE VERSION OUT.json [--keys DIR]
 #
-# `verify` is the consumer's command. It rebuilds the statement from the tarball itself, so the
-# statement in the JSON is never taken on trust, and it checks the signatures under the public
-# keys in release-keys/ beside this script (or --keys DIR). --require takes a comma-separated
+# `verify` is the consumer's command. It holds the document's statement to the tarball's own two
+# digests and checks the signatures under the public keys in release-keys/ beside this script
+# (or --keys DIR) before it reads anything inside the tarball; then the tarball's metadata must
+# name the release the signature names. --package and --version make it refuse any other
+# release, so an older genuine release served in a newer one's place does not pass. --require takes a comma-separated
 # list of mldsa87 and ecdsa_p384_sha384. The default is both, and there is no any-of: a reader
 # who relies on one algorithm names that one, and only what is named counts
 # (BeamMCP.Signer.Verify.signatures/3).
@@ -55,16 +58,22 @@ defmodule ReleaseSignature do
   @env %{mldsa87: "RELEASE_KEY_MLDSA87", ecdsa_p384_sha384: "RELEASE_KEY_P384"}
 
   def main(["verify", tarball, json | rest]) do
-    {opts, [], []} = OptionParser.parse(rest, strict: [require: :string, keys: :string])
+    {opts, [], []} =
+      OptionParser.parse(rest,
+        strict: [require: :string, keys: :string, package: :string, version: :string]
+      )
+
     require = parse_require(Keyword.get(opts, :require, "mldsa87,ecdsa_p384_sha384"))
     keys = Keyword.get(opts, :keys, default_keys())
-    {statement, meta} = statement(tarball)
+    bytes = File.read!(tarball)
+    {sha256, sha512} = digests(bytes)
     doc = json |> File.read!() |> Jason.decode!()
 
-    unless doc["statement"] == statement,
-      do:
-        fail("NOT VERIFIED: #{json} is not a statement about these bytes (sha256 #{meta.sha256})")
-
+    # Authenticate first, parse after. The statement in the document must name these bytes by
+    # both digests and be signed; only then is anything read from inside the tarball. Its
+    # metadata.config is Erlang terms, and scanning terms from bytes nobody has vouched for
+    # can make atoms and allocate what the text declares (a review lane).
+    {package, version} = claimed(doc["statement"], sha256, sha512, json)
     signatures = signatures(doc)
 
     public =
@@ -72,12 +81,18 @@ defmodule ReleaseSignature do
         {scheme, key_for(keys, scheme, doc)}
       end
 
-    case Verify.signatures(statement, signatures, require: require, keys: public) do
+    case Verify.signatures(doc["statement"], signatures, require: require, keys: public) do
       {:ok, %{verified: verified}} ->
-        IO.puts(
-          "verified: #{meta.name} #{meta.version} sha256 #{meta.sha256} " <>
-            "(#{Enum.join(verified, ", ")})"
-        )
+        # Now the tarball's own metadata, which must name the release the signature names.
+        _ = same_release(metadata(bytes), {package, version}, tarball)
+
+        expect(opts, :package, package)
+        expect(opts, :version, version)
+
+        used =
+          Enum.map_join(verified, ", ", &"#{&1} #{doc["signatures"][Atom.to_string(&1)]["key"]}")
+
+        IO.puts("verified: #{package} #{version} sha256 #{sha256} (#{used})")
 
       {:error, reason} ->
         fail("NOT VERIFIED: #{inspect(reason)}")
@@ -159,8 +174,7 @@ defmodule ReleaseSignature do
   def statement(tarball) do
     bytes = File.read!(tarball)
     {name, version} = metadata(bytes)
-    sha256 = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
-    sha512 = :crypto.hash(:sha512, bytes) |> Base.encode16(case: :lower)
+    {sha256, sha512} = digests(bytes)
 
     text =
       Enum.map_join(
@@ -177,9 +191,62 @@ defmodule ReleaseSignature do
     {text, %{name: name, version: version, sha256: sha256}}
   end
 
+  defp digests(bytes) do
+    {:crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower),
+     :crypto.hash(:sha512, bytes) |> Base.encode16(case: :lower)}
+  end
+
+  # The statement a document carries, held to the format and to these bytes' two digests,
+  # without reading the tarball: the package and version it names come back to be checked
+  # against the tarball's metadata once the signatures have verified.
+  defp claimed(statement, sha256, sha512, json) when is_binary(statement) do
+    lines = String.split(statement, "\n")
+
+    with [
+           @format,
+           "package " <> package,
+           "version " <> version,
+           "sha256 " <> ^sha256,
+           "sha512 " <> ^sha512,
+           ""
+         ] <- lines,
+         true <- package =~ ~r/\A[a-z][a-z0-9_]{0,63}\z/,
+         {:ok, _} <- Version.parse(version) do
+      {package, version}
+    else
+      _ ->
+        fail("NOT VERIFIED: #{json} is not a statement about these bytes (sha256 #{sha256})")
+    end
+  end
+
+  defp claimed(_statement, sha256, _sha512, json),
+    do: fail("NOT VERIFIED: #{json} carries no statement (sha256 #{sha256})")
+
+  defp same_release(found, claimed, _tarball) when found == claimed, do: found
+
+  defp same_release({name, version}, {package, claimed}, tarball),
+    do:
+      fail(
+        "NOT VERIFIED: #{tarball} is #{name} #{version}; the signature names #{package} #{claimed}"
+      )
+
+  defp expect(opts, key, actual) do
+    case Keyword.fetch(opts, key) do
+      :error -> :ok
+      {:ok, ^actual} -> :ok
+      {:ok, wanted} -> fail("NOT VERIFIED: the signed release is #{key} #{actual}, not #{wanted}")
+    end
+  end
+
   defp metadata(bytes) do
     {:ok, files} = :erl_tar.extract({:binary, bytes}, [:memory])
-    {_, config} = List.keyfind(files, ~c"metadata.config", 0) || fail("no metadata.config")
+
+    config =
+      case for({~c"metadata.config", c} <- files, do: c) do
+        [one] -> one
+        found -> fail("the tarball holds #{length(found)} metadata.config entries, not one")
+      end
+
     {:ok, tokens, _} = config |> :unicode.characters_to_list() |> :erl_scan.string()
 
     terms =

@@ -11,6 +11,54 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Fixes from a security pass over `1.0.0` (four independent review lanes over
+`docs/security-review.md`'s checklist; each finding reproduced before it was fixed). No public
+entry moves.
+
+### Fixed
+
+- **A refusal could be hundreds of times the size of the request** (since `0.10.1`). An
+  "unknown properties" refusal spelled the whole path again for every unknown key, and a path
+  segment is a key the client chose, so a schema with an object under `additionalProperties`
+  let a 13 KB body build a 4 MB refusal, and a body at the 1 MiB cap gigabytes. A refusal now
+  shows each key to at most 32 characters, lists at most 64 names with a count of the rest, and
+  builds the path once: about 2.7 KB at any request size, measured. Refusals within those
+  bounds read exactly as before.
+- **The stdio transport was not byte-exact on a real pipe** (since the first release). Elixir
+  starts standard I/O in unicode mode under `-noshell`, and on such a device `IO.binread/2`
+  returned one latin1 byte per character, refused a character above U+00FF and dropped the
+  buffered rest, and `IO.binwrite/2` encoded every non-ASCII byte twice. A request with `é` was
+  answered `-32700`, one with `€` could lose the next request, and a response's non-ASCII text
+  went out double-encoded. The transport now puts the device in byte mode before its first read,
+  and refuses to start on a device that will not take it. A test drives a real pipe into a
+  separate `elixir` process; the tests before drove a latin1 `StringIO`, which hid it.
+- **Over HTTP/2, the body read held a list cell per DATA frame.** A million one-byte frames held
+  about 56 MiB under the 1 MiB cap, and empty frames grew the list with nothing counted against
+  it. The body is now one binary, appended in place.
+- **Over HTTP/2, a client that hung up mid-read left the connection watchdog running** until the
+  connection deadline (30 s by default), one per stream, outside every limit the host sets. The
+  watchdog now monitors its stream and stands down when the stream goes.
+- **A host error or result holding a struct crashed the request.** `{:error, %RuntimeError{}}`
+  or a `DateTime` in a result raised inside the encoder, and the log carried the inspected
+  struct. A struct is now encoded by rule: an exception as its type and message, a calendar
+  value as its ISO 8601 text, any other struct as its type alone, never its fields.
+- **The observed collector**: a host tool named `_` (a legal MCP name) made the collector's
+  update a match-spec wildcard, so the update raised and telemetry detached the collector for
+  every tool. A collector restarted under a supervisor could also lose its new handler to the
+  dead incarnation's late detach. The key is now compared in a guard, and each incarnation
+  attaches under its own id.
+
+### Changed: who can cause a release signature, stated
+
+- `docs/provenance.md` now says who can cause a release signature: a `v*` tag that only the
+  repository admin can push (a tag ruleset, added 2026-11-30), and a signing run approved by a
+  required reviewer. Before that day any account with push access could have pushed a `v*` tag
+  carrying its own workflow. The signing service's log shows no signature in that time other
+  than this project's own runs. The release-trust row now says what the signature does not
+  hold against: a compromise of the GitHub accounts that tag and approve.
+- Smaller page corrections: the jobs that hold write permission (`docs/governance.md`,
+  `docs/assurance-case.md`), and two checklist items in `docs/security-review.md`.
+
 ## [1.0.0] - 2026-11-30
 
 The first stable release. `docs/public-api.txt` is frozen as it stands here: from now on an

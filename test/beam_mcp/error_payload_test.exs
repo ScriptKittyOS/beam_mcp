@@ -95,6 +95,45 @@ defmodule BeamMCP.ErrorPayloadTest do
     assert hd(r["result"]["content"])["text"] == "upstream unavailable"
   end
 
+  # The common idioms a host reaches for, which crashed the request before structs were
+  # encoded by rule (Map.new/2 on a struct goes through Enumerable): `{:error, exception}` and
+  # a calendar value in a result. Any other struct is its type alone, so a field a host's
+  # encoder would hide is never sent.
+  defmodule Hidden do
+    @derive {Jason.Encoder, only: [:shown]}
+    defstruct shown: "visible", secret: "HIDDEN-FIELD"
+  end
+
+  defmodule Plain do
+    defstruct a: 1, b: [:x]
+  end
+
+  test "a host's exception, calendar value and struct reach the client as JSON, never a crash" do
+    error = call(fn _n, _a, _o -> {:error, %RuntimeError{message: "it broke"}} end, %{"a" => "y"})
+    assert error["result"]["isError"]
+
+    assert error["result"]["structuredContent"]["error"] == %{
+             "type" => "RuntimeError",
+             "message" => "it broke"
+           }
+
+    at = ~U[2026-01-01 00:00:00Z]
+    ok = call(fn _n, _a, _o -> {:ok, %{"at" => at, "on" => ~D[2026-01-02]}} end, %{"a" => "y"})
+    refute ok["error"], inspect(ok)
+
+    assert ok["result"]["structuredContent"] == %{
+             "at" => "2026-01-01T00:00:00Z",
+             "on" => "2026-01-02"
+           }
+
+    hidden = call(fn _n, _a, _o -> {:error, %Hidden{}} end, %{"a" => "y"})
+    assert hidden["result"]["structuredContent"]["error"] == %{"type" => inspect(Hidden)}
+    refute inspect(hidden) =~ "HIDDEN-FIELD"
+
+    plain = call(fn _n, _a, _o -> {:error, %Plain{}} end, %{"a" => "y"})
+    assert plain["result"]["structuredContent"]["error"] == %{"type" => inspect(Plain)}
+  end
+
   test "every error result is still flagged isError" do
     assert call(ok_dispatch(), %{})["result"]["isError"]
     assert call(fn _n, _a, _o -> {:error, "x"} end, %{"a" => "y"})["result"]["isError"]

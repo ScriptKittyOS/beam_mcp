@@ -144,6 +144,9 @@ defmodule BeamMCP.Connectome.Observed do
     end
   end
 
+  # Where an incarnation keeps the id it attached its handler under (init/1).
+  @handler_key {__MODULE__, :handler_id}
+
   @impl true
   def init(name) do
     # Trap exits so a supervisor's shutdown reaches terminate/2 and the handler is detached
@@ -162,14 +165,30 @@ defmodule BeamMCP.Connectome.Observed do
         {:read_concurrency, true}
       ])
 
-    _ = :telemetry.detach({__MODULE__, name})
-    :ok = :telemetry.attach_many({__MODULE__, name}, @events, &__MODULE__.handle_event/4, name)
+    #
+    # Each incarnation attaches under its own id. A dispatching process that raised in the
+    # dead incarnation's handler has telemetry detach that handler by id, and that detach can
+    # land after a restart has attached again: under one shared id it took the new handler
+    # with it, and the restarted collector counted nothing while it looked alive (a review
+    # lane). The id is kept in the process dictionary, so the state is still the name and a
+    # hot reload keeps it; terminate/2 falls back to the shared id a 1.0.0 process attached.
+    for %{id: id} <- :telemetry.list_handlers([]), stale_id?(id, name) do
+      :telemetry.detach(id)
+    end
+
+    id = {__MODULE__, name, make_ref()}
+    Process.put(@handler_key, id)
+    :ok = :telemetry.attach_many(id, @events, &__MODULE__.handle_event/4, name)
     {:ok, name}
   end
 
+  defp stale_id?({__MODULE__, name}, name), do: true
+  defp stale_id?({__MODULE__, name, _}, name), do: true
+  defp stale_id?(_id, _name), do: false
+
   @impl true
   def terminate(_reason, name) do
-    :telemetry.detach({__MODULE__, name})
+    :telemetry.detach(Process.get(@handler_key, {__MODULE__, name}))
     :ok
   end
 
@@ -196,11 +215,13 @@ defmodule BeamMCP.Connectome.Observed do
     :ets.update_counter(name, key, [{2, 1}, {3, duration}], {key, 0, 0, 0})
 
     if :ets.lookup_element(name, key, 4) < duration do
-      # `{:const, key}`: a key of nested tuples must be spelled as a constant in the body;
-      # the `{key}` literal form was refused as not a match specification.
+      # The key is matched in a guard, as a constant, never spliced into the head: in a head
+      # an atom such as `:_` or `:"$1"` is a pattern, so a host tool named `_` made the head a
+      # wildcard, `select_replace` refused it with badarg, and telemetry detached the handler
+      # for every tool (a review lane). The guard's `{:const, key}` is compared, not matched.
       :ets.select_replace(name, [
-        {{key, :"$1", :"$2", :"$3"}, [{:<, :"$3", duration}],
-         [{{{:const, key}, :"$1", :"$2", duration}}]}
+        {{:"$4", :"$1", :"$2", :"$3"}, [{:"=:=", :"$4", {:const, key}}, {:<, :"$3", duration}],
+         [{{:"$4", :"$1", :"$2", duration}}]}
       ])
     end
 

@@ -1084,6 +1084,12 @@ defmodule BeamMCP.Server do
         do: {atom, to_json_value(value)}
   end
 
+  defp exception_message(exception) do
+    Exception.message(exception)
+  rescue
+    _ -> "(message unavailable)"
+  end
+
   defp declared_atoms(schema) do
     schema
     |> Map.get("properties", %{})
@@ -1093,6 +1099,23 @@ defmodule BeamMCP.Server do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     |> Map.new(fn key -> {key, String.to_atom(key)} end)
   end
+
+  # A struct is not a plain map: Map.new/2 on one goes through Enumerable, which a struct does
+  # not implement, so a host's `{:error, %RuntimeError{}}` or a DateTime in a result crashed
+  # the request, and the log line carried the inspected struct (a review lane). So a struct is
+  # encoded by rule: an exception is its type and message; a calendar value is its ISO 8601
+  # text; any other struct is its type alone, never its fields, because a struct's fields are
+  # not known to be meant for the wire (a host's encoder may hide some). A host that wants a
+  # struct's fields sent returns a map.
+  defp to_json_value(%type{} = struct) when is_exception(struct),
+    do: %{"type" => inspect(type), "message" => exception_message(struct)}
+
+  defp to_json_value(%Date{} = value), do: Date.to_iso8601(value)
+  defp to_json_value(%Time{} = value), do: Time.to_iso8601(value)
+  defp to_json_value(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
+  defp to_json_value(%DateTime{} = value), do: DateTime.to_iso8601(value)
+
+  defp to_json_value(%type{}), do: %{"type" => inspect(type)}
 
   defp to_json_value(value) when is_map(value) do
     Map.new(value, fn {key, nested_value} ->

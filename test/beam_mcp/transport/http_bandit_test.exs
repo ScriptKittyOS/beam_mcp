@@ -938,6 +938,44 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
              "the answer came at #{elapsed} ms for a 300 ms deadline"
     end
 
+    # The connection watchdog of a stream whose client hung up mid-read. The stream is killed
+    # with its connection, so its `after` never disarms the watchdog; before the watchdog
+    # monitored its stream, each one lived on to the connection deadline (30 s by default),
+    # one per such stream, outside every limit the host sets (a review lane).
+    test "over HTTP/2 a client that closes mid-read leaves no connection watchdog behind" do
+      body = call_json(1, 200)
+      port = listen(read_timeout: 10_000, connection_timeout: 10_000)
+      watchdogs = fn -> Enum.count(Process.list(), &watchdog?/1) end
+      before = watchdogs.()
+
+      socks =
+        for _ <- 1..5 do
+          sock = BeamMCP.H2C.open(port, h2_headers(byte_size(body)))
+          sock
+        end
+
+      # The reads are waiting on bodies that never come: one watchdog per stream.
+      assert Enum.any?(1..50, fn _ ->
+               Process.sleep(20)
+               watchdogs.() >= before + 5
+             end)
+
+      Enum.each(socks, &BeamMCP.H2C.close/1)
+
+      assert Enum.any?(1..50, fn _ ->
+               Process.sleep(20)
+               watchdogs.() == before
+             end),
+             "#{watchdogs.() - before} connection watchdog(s) outlived their streams"
+    end
+
+    defp watchdog?(pid) do
+      match?(
+        {:current_function, {BeamMCP.Transport.HTTP, :watch_connection, _}},
+        Process.info(pid, :current_function)
+      )
+    end
+
     test "over HTTP/2 an empty DATA frame returns to the deadline's clock like any other" do
       # The adapter's reader returns when the frames gathered EXCEED the length asked for; an
       # empty frame exceeds nothing, so under a length of zero a drip of empty frames held

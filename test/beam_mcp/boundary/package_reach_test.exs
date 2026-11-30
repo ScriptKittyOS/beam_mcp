@@ -21,6 +21,10 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     ArgumentError,
     Base,
     Code,
+    # A calendar value in a host's result or error is written as its ISO 8601 text
+    # (Server.to_json_value/1, 1.0.1): `to_iso8601/1` on each, reading only the value.
+    Date,
+    DateTime,
     Enum,
     Exception,
     GenServer,
@@ -34,6 +38,7 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     Logger,
     Map,
     MapSet,
+    NaiveDateTime,
     Plug.Conn,
     Plug.Exception,
     Process,
@@ -45,6 +50,7 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     String.Chars,
     Supervisor,
     System,
+    Time,
     :application,
     :atomics,
     :beam_lib,
@@ -54,6 +60,7 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :elixir_erl_pass,
     :erlang,
     :ets,
+    :io,
     :io_lib,
     :lists,
     :logger,
@@ -149,6 +156,10 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     # classify a stripped beam itself, before xref: the same file `get_object_code/1` named.
     :beam_lib => [chunks: 2],
     Code => [ensure_compiled: 1, ensure_loaded?: 1],
+    # The stdio transport puts standard I/O in byte mode before its first read, the one mode
+    # in which binread/binwrite move the wire's bytes unchanged (Stdio.byte_exact!/0, 1.0.1).
+    # Options on the devices this transport already owns; nothing is opened or read by it.
+    :io => [setopts: 2],
     # `monotonic_time/1` is the HTTP transport's whole-body deadline clock; a clock, not the environment.
     System => [convert_time_unit: 3, monotonic_time: 1],
     # The tracer's one trace session: created with itself as the tracer, its call patterns
@@ -180,12 +191,16 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       out_neighbours: 2
     ],
     :atomics => [get: 2, new: 2, put: 3],
-    :telemetry => [attach_many: 4, detach: 1, execute: 3],
+    # `list_handlers/1`: a restarting collector finds and detaches every handler an earlier
+    # incarnation of its name left attached, each under its own id (Observed.init/1, 1.0.1).
+    :telemetry => [attach_many: 4, detach: 1, execute: 3, list_handlers: 1],
     # One writer: BeamMCP.JSON.encode!/2 hands Jason sorted maps, so the wire's bytes do not
     # depend on a map's hash order (test/beam_mcp/wire_bytes_test.exs).
     Jason => [decode: 2, encode!: 2],
     Logger => [__do_log__: 4, __should_log__: 2],
-    Process => [delete: 1, info: 2, put: 2, whereis: 1],
+    # `get/2`: the collector reads back the handler id its incarnation attached under, from its
+    # own dictionary (Observed.terminate/2, 1.0.1); the HTTP watchdog's `put`/`delete` likewise.
+    Process => [delete: 1, get: 2, info: 2, put: 2, whereis: 1],
     GenServer => [format_report: 1, start: 3, start_link: 3, stop: 3],
     Supervisor => [child_spec: 2],
     # `get_http_protocol/1`: the transport's body read asks the adapter for one frame at a time
