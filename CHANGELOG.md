@@ -11,6 +11,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Documented: running on a platform the provider's certificate does not name, and a No-CUI notice
+
+- `docs/fips.md` quotes the FIPS 140-3 CMVP Management Manual's section 7.9.2: a user may port a
+  validated Level 1 software module, built unmodified as its security policy says, to another
+  general-purpose platform with the listed or a compatible operating system, and affirm its
+  continued validation; the CMVP makes no statement about such a port. It names the two
+  modules with aarch64 Linux among their tested environments (AWS-LC 4, #5595; Chainguard's
+  OpenSSL 3.6 provider, #5523) and corrects the earlier line that no OpenSSL provider had one.
+- The README asks that no Controlled Unclassified Information be posted to this repository.
+
 ### Changed: patched OTP floors, and a second validated FIPS provider in CI (instruments; no public entry)
 
 - `tools/otp-floors` moves every line to the releases of 2026-11-24: 27.3.4.20, 28.5.0.9 and

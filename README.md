@@ -5,6 +5,9 @@ SPDX-License-Identifier: Apache-2.0
 
 # BeamMCP
 
+> **No CUI.** Do not paste, upload or describe Controlled Unclassified Information in this
+> repository's issues, pull requests or discussions.
+
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/14774/badge)](https://www.bestpractices.dev/projects/14774)
 
 A Model Context Protocol server core for the BEAM. Protocol handling, two transports (stdio and
