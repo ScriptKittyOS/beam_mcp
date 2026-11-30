@@ -126,12 +126,28 @@ failures. A FIPS-built OTP started without `fips_mode` answers `:not_enabled`, a
 **This is not a validation claim.** Validation belongs to a cryptographic module and the
 operational environments its certificate names. A GitHub runner is not one of them. #5586
 names x86_64 machines (Ubuntu 22.04 and 24.04, Debian, FreeBSD, Windows) and an Apple M4, and
-**no Linux on aarch64**; its security policy lists no vendor-affirmed environments. So no
-OpenSSL FIPS provider is validated today for an aarch64 Linux host such as an NVIDIA Jetson or
-an AWS Graviton instance. AWS-LC 4 ([#5595](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595))
-was tested on Graviton4, but OTP's `crypto` builds against OpenSSL, not AWS-LC. A host's
+**no Linux on aarch64**; its security policy lists no vendor-affirmed environments. A host's
 FIPS posture is its own build of OTP and OpenSSL on its own platform. What the job proves is
 that this package's behaviour does not change in FIPS mode, under either provider.
+
+**A host on a platform its provider's certificate does not name.** The FIPS 140-3 CMVP
+Management Manual (version 2.8, 2026-11-20, section 7.9.2) lets a user port a validated
+module: for a Level 1 operational environment, a software module "will remain compliant with
+the FIPS 140-3 validation on any general-purpose platform/processor that supports the
+specified operating system listed on the validation entry, or another compatible operating
+system", and the user may not modify the module. A user may recompile it only where the
+module's security policy gives the method, followed without change; #5586's section 11.1 gives
+the build from the unmodified 3.5.9 source. So a host that builds provider 3.5.9 that way on
+Ubuntu 24.04 or Debian 12 on aarch64 (an AWS Graviton instance, say) may affirm the module's
+continued validation itself; the manual adds that "the CMVP makes no statement as to the
+correct operation of the module or the security strengths of the generated keys" on such a
+port. Whether a platform's operating system is "compatible" (an NVIDIA Jetson's JetPack
+Linux is Ubuntu-based) and whether a given policy accepts a user's affirmation are the host's
+questions. Two modules have aarch64 Linux among their tested environments: AWS-LC 4
+([#5595](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595),
+Graviton4), which OTP's `crypto` does not build against, and the Chainguard FIPS Provider for
+OpenSSL 3.6.0-r4 ([#5523](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5523),
+Graviton3), a commercial build of OpenSSL 3.6's provider, not measured here.
 
 ## What FIPS mode changes for a consumer
 
