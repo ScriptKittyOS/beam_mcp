@@ -16,12 +16,15 @@ and refuses one that is not; what a tool *does* is the host's business.
 
 ```elixir
 def deps do
-  [{:beam_mcp, "~> 0.13.0"}]
+  [{:beam_mcp, "~> 1.0"}]
 end
 ```
 
-**`~> 0.13.0`, not the more usual `~> 0.13`.** While this package is `0.x` it documents breaks
-at the **minor** position, and it has used that position six times: `0.2.0` removed two
+**`~> 1.0`.** From `1.0.0` this package follows semantic versioning: the public surface in
+`docs/public-api.txt` changes incompatibly only in a major release, after three minors of
+`@deprecated` warning; a minor adds and deprecates; a patch fixes. So `~> 1.0` takes every
+compatible release and stops before `2.0.0`. Before `1.0.0` the package documented breaks at
+the **minor** position, and used that position six times: `0.2.0` removed two
 fields from results for legacy-declared requests, `0.3.0` added the HTTP transport and the
 `ttlMs`/`cacheScope` fields `2026-07-28` requires on `tools/list`, `0.4.0` replaced the
 catalog behaviour a host implements (`BeamMCP.ToolCatalog` by `BeamMCP.Catalog`), a break in
@@ -36,12 +39,12 @@ exported bytes), each with a how-to-tell sentence in the changelog (`0.7.0` is a
 the minor, the signer seam; `0.8.0` a quiet minor in which no public entry moved; `0.9.0` two
 additions at the minor, the `:server` seam and the scheme beside the signature; `0.10.0` a
 quiet minor again; `0.12.0` a quiet minor again; `0.13.0` one refusal no legitimate catalog meets, a
-property named `__struct__`; none a break). `~> 0.13` would admit a `0.14.0`, so it
-would carry you across the next such break on a routine `mix deps.update`; `~> 0.13.0` does not. The tighter form is deliberate and is not an over-pin to be tidied away. What the pin
-buys is written down: [`docs/api-stability.md`](docs/api-stability.md) says what is public
-(what ex_doc lists, `docs/public-api.txt` line by line), how a deprecation runs (three steps,
-three minors), and what a `0.x` break must say; a census holds the surface to that record.
-[`UPGRADING.md`](UPGRADING.md) lists every break so far, one line each, and what `1.0` will ask.
+property named `__struct__`; none a break). `1.0.0` moved nothing: its public
+surface, wire, exported bytes and host contract are `0.13.0`'s. What the pin buys is written
+down: [`docs/api-stability.md`](docs/api-stability.md) says what is public (what ex_doc lists,
+`docs/public-api.txt` line by line), how a deprecation runs (three steps, three minors), and
+what a break must say; a census holds the surface to that record.
+[`UPGRADING.md`](UPGRADING.md) lists every break so far, one line each.
 
 **From `0.6.0`, the tarball is attested, and the attestation binds to the checksum hex.pm
 shows.** On a release tag, CI builds the tarball with `tools/release_tarball.sh`, the
@@ -695,10 +698,10 @@ federation seam for merging graphs from several nodes; and effective connectivit
 observed graph weighted into the declared one. Multi-round-trip requests are decided
 *against* ([`docs/will-not-implement.md`](docs/will-not-implement.md), entry 12).
 
-**Scheduled.** `1.0.0` follows once the public API and the stated threat model have each
-survived a full minor release unchanged. After it, in that order and each an addition at the
-minor position: the federation seam, then effective connectivity, then the Tasks extension of
-the `2026-07-28` revision (not built today, and not refused either).
+**Scheduled.** In this order, each an addition at the minor position: the federation seam,
+then effective connectivity, then the Tasks extension of the `2026-07-28` revision (not built
+today, and not refused either). `1.0.0` shipped once the public API and the stated threat model
+had each survived a full minor release unchanged (`0.12.0`, then `0.13.0`).
 [`docs/roadmap.md`](docs/roadmap.md) holds the order. Who decides, how a change lands, and what happens if the one
 maintainer stops: [`docs/governance.md`](docs/governance.md) and
 [`docs/succession.md`](docs/succession.md), stated as they are.

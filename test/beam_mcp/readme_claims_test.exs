@@ -137,7 +137,7 @@ defmodule BeamMCP.ReadmeClaimsTest do
 
   describe "the dependency requirement the README hands a consumer" do
     test "it does not span the wire break this release documents" do
-      requirement = "~> 0.13.0"
+      requirement = "~> 1.0"
       claims("{:beam_mcp, \"#{requirement}\"}")
 
       version = Mix.Project.config()[:version]
@@ -151,8 +151,12 @@ defmodule BeamMCP.ReadmeClaimsTest do
                "carried across them by a routine deps.update would fail, or read the new bytes " <>
                "as malformed, which is what the minor bump was chosen to prevent."
 
+      refute Version.match?("0.13.0", requirement),
+             "0.13.0 is the last 0.x; 1.0.0 moved nothing from it, so a host on ~> 0.13.0 " <>
+               "moves by raising the pin to ~> 1.0."
+
       refute Version.match?("0.12.1", requirement),
-             "0.12.1 is one minor back; 0.13.0 refuses a declared property named __struct__, " <>
+             "0.12.1 is two minors back; 0.13.0 refuses a declared property named __struct__, " <>
                "which no legitimate catalog uses, and moved no public entry, so a host on " <>
                "~> 0.12.0 moves by raising the pin alone."
 
@@ -296,8 +300,20 @@ defmodule BeamMCP.ReadmeClaimsTest do
       # not tidy `~> 0.2.0` back to the Hex idiom, and a reason that can be deleted silently
       # does not survive the maintainer it was written for. A lane deleted the whole paragraph
       # and the suite stayed green.
-      claims("not the more usual")
-      claims("would carry you across the next such break")
+      #
+      # The reason changes with the policy it explains, so the claim follows `mix.exs`'s major,
+      # as the requirement test above does, and neither branch is empty. At 0.x the paragraph
+      # says why three numbers; from 1.0.0 the Hex idiom is the right pin, and the paragraph says
+      # why `~> 1.0` and where it stops, so nobody loosens it to `>= 1.0.0`.
+      %Version{major: major} = Version.parse!(Mix.Project.config()[:version])
+
+      if major == 0 do
+        claims("not the more usual")
+        claims("would carry you across the next such break")
+      else
+        claims("changes incompatibly only in a major release")
+        claims("compatible release and stops before `#{major + 1}.0.0`")
+      end
     end
   end
 

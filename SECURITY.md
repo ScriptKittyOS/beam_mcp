@@ -128,7 +128,8 @@ entry says so when it does.
 
 | version | supported |
 |---|---|
-| `0.13.x` | yes |
+| `1.0.x` | yes |
+| `0.13.x` | no, superseded |
 | `0.12.x` | no, superseded |
 | `0.11.x` | no, superseded |
 | `0.10.x` | no, superseded |
