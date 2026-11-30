@@ -29,9 +29,13 @@ entry moves.
   returned one latin1 byte per character, refused a character above U+00FF and dropped the
   buffered rest, and `IO.binwrite/2` encoded every non-ASCII byte twice. A request with `é` was
   answered `-32700`, one with `€` could lose the next request, and a response's non-ASCII text
-  went out double-encoded. The transport now puts the device in byte mode before its first read,
-  and refuses to start on a device that will not take it. A test drives a real pipe into a
-  separate `elixir` process; the tests before drove a latin1 `StringIO`, which hid it.
+  went out double-encoded. The transport now sets the device's mode before its first read, and
+  refuses to start on a device that won't take it. From OTP 28 that's latin1 mode, where reads
+  and writes move bytes unchanged. On OTP 27 the device decodes UTF-8 whatever its mode, so
+  there it's unicode mode, read as characters, whose UTF-8 is exactly the bytes sent. On OTP 27
+  a byte that isn't UTF-8 reaches the decoder as its latin1 reading rather than being refused.
+  A test drives a real pipe into a separate `elixir` process on every CI leg. The tests before
+  drove a latin1 `StringIO`, which hid it.
 - **Over HTTP/2, the body read held a list cell per DATA frame.** A million one-byte frames held
   about 56 MiB under the 1 MiB cap, and empty frames grew the list with nothing counted against
   it. The body is now one binary, appended in place.

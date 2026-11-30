@@ -70,24 +70,81 @@ defmodule BeamMCP.Transport.Stdio do
     loop(server, server.new(server_opts))
   end
 
-  # The wire is bytes, so the device is put in latin1 mode, the one in which `IO.binread/2` and
-  # `IO.binwrite/2` move bytes unchanged. Elixir starts standard I/O in unicode mode under
-  # `-noshell` (`elixir`, `mix run`, a release), and on such a device a binread of UTF-8 input
-  # returns one latin1 byte per character, refuses a character above U+00FF with
-  # `{:error, {:no_translation, :unicode, :latin1}}` and drops the buffered rest, and a
-  # binwrite encodes every non-ASCII byte twice: "é" left as c3 83 c2 a9. Tests had driven a
-  # latin1 StringIO, so they never saw it; a real pipe did (a review lane, measured). A device
-  # that cannot be put in latin1 mode is refused before the first read, not served wrongly.
+  # The wire is bytes, and the device is made to move them unchanged before the first read.
+  # Elixir starts standard I/O in unicode mode under `-noshell` (`elixir`, `mix run`, a
+  # release), and on such a device `IO.binread/2` returns one latin1 byte per character,
+  # refuses a character above U+00FF with `{:error, {:no_translation, :unicode, :latin1}}` and
+  # drops the buffered rest, and `IO.binwrite/2` encodes every non-ASCII byte twice: "é" left
+  # as c3 83 c2 a9. Tests had driven a latin1 StringIO, so they never saw it; a real pipe did
+  # (a review lane, measured). Two modes, by OTP release, both driven over a real pipe in CI:
+  #
+  #   * OTP 28 and later: the device in latin1 mode, where binread/binwrite move bytes
+  #     unchanged, a byte that is not UTF-8 included (measured on 28.5);
+  #   * OTP 27: the device decodes UTF-8 into characters whatever its mode says, so latin1 mode
+  #     does not help there (CI's floor leg, measured). It is put in unicode mode and read as
+  #     characters, whose UTF-8 is exactly the bytes sent. The one difference: a byte that is
+  #     not UTF-8 reaches the decoder as its latin1 reading instead of being refused.
+  #
+  # A device that refuses the mode is refused before the first read, not served wrongly.
+  @mode_key {__MODULE__, :mode}
+
   defp byte_exact! do
-    case :io.setopts(:standard_io, encoding: :latin1) do
+    {mode, encoding} =
+      if otp_release() >= 28, do: {:bytes, :latin1}, else: {:chars, :unicode}
+
+    case :io.setopts(:standard_io, encoding: encoding) do
       :ok ->
-        _ = :io.setopts(:standard_error, encoding: :latin1)
+        _ = :io.setopts(:standard_error, encoding: encoding)
+        Process.put(@mode_key, mode)
         :ok
 
       {:error, reason} ->
         raise ArgumentError,
-              "BeamMCP.Transport.Stdio needs standard I/O in byte mode (encoding: :latin1); " <>
-                "the device refused: #{inspect(reason)}"
+              "BeamMCP.Transport.Stdio could not put standard I/O in #{encoding} mode, " <>
+                "which it needs to move the wire's bytes unchanged: #{inspect(reason)}"
+    end
+  end
+
+  defp otp_release, do: :erlang.system_info(:otp_release) |> List.to_integer()
+
+  defp mode, do: Process.get(@mode_key, :bytes)
+
+  # One unit: a byte, or (on OTP 27) a character of one to four bytes. The line reader counts
+  # bytes, so its bound means the same in both modes.
+  defp read_unit do
+    case mode() do
+      :bytes -> IO.binread(:stdio, 1)
+      :chars -> IO.read(:stdio, 1)
+    end
+  end
+
+  # Up to `n` bytes, fewer only at the end of input; `:eof` when there are none.
+  defp read_upto(n) do
+    case mode() do
+      :bytes -> IO.binread(:stdio, n)
+      :chars -> read_chars_upto(n, [])
+    end
+  end
+
+  # A character is one to four bytes, so asking for a quarter of the bytes still wanted, and
+  # never fewer than one character, never reads past `n`: what is read belongs to this frame
+  # and not to the next. A character that would straddle `n` is refused by name.
+  defp read_chars_upto(0, acc), do: IO.iodata_to_binary(acc)
+
+  defp read_chars_upto(n, acc) do
+    case IO.read(:stdio, max(div(n, 4), 1)) do
+      :eof when acc == [] -> :eof
+      :eof -> IO.iodata_to_binary(acc)
+      {:error, _} = error -> error
+      data when byte_size(data) > n -> {:error, :split_character}
+      data -> read_chars_upto(n - byte_size(data), [acc, data])
+    end
+  end
+
+  defp write(device, iodata) do
+    case mode() do
+      :bytes -> IO.binwrite(device, iodata)
+      :chars -> IO.write(device, iodata)
     end
   end
 
@@ -221,7 +278,7 @@ defmodule BeamMCP.Transport.Stdio do
   end
 
   defp read_line_bounded(acc) do
-    case IO.binread(:stdio, 1) do
+    case read_unit() do
       :eof when acc == <<>> -> :eof
       :eof -> {:ok_line, acc}
       {:error, reason} -> {:error, reason}
@@ -233,7 +290,7 @@ defmodule BeamMCP.Transport.Stdio do
   # The rest of an over-long line, read byte by byte to its newline (or EOF) and dropped:
   # nothing of it is buffered, and nothing of it is read as the next frame.
   defp drain_line do
-    case IO.binread(:stdio, 1) do
+    case read_unit() do
       :eof -> :ok
       {:error, _} -> :ok
       "\n" -> :ok
@@ -303,7 +360,7 @@ defmodule BeamMCP.Transport.Stdio do
   defp drain_bytes(0), do: :ok
 
   defp drain_bytes(remaining) do
-    case IO.binread(:stdio, min(remaining, @drain_chunk)) do
+    case read_upto(min(remaining, @drain_chunk)) do
       :eof -> :ok
       {:error, _} -> :ok
       chunk -> drain_bytes(remaining - byte_size(chunk))
@@ -340,7 +397,7 @@ defmodule BeamMCP.Transport.Stdio do
   end
 
   defp read_body(length) when is_integer(length) and length >= 0 do
-    case IO.binread(:stdio, length) do
+    case read_upto(length) do
       :eof -> {:error, :unexpected_eof}
       {:error, reason} -> {:error, reason}
       body -> {:ok, body}
@@ -366,7 +423,7 @@ defmodule BeamMCP.Transport.Stdio do
           BeamMCP.JSON.encode!(error(Map.get(message, "id"), -32_603, "Internal error"))
       end
 
-    IO.binwrite(:stdio, [line, "\n"])
+    write(:stdio, [line, "\n"])
   end
 
   # Everything this transport reports goes to standard error, never to standard output: on
@@ -374,5 +431,5 @@ defmodule BeamMCP.Transport.Stdio do
   # error for its logging. Before 0.10.1 these went through Logger, whose default handler
   # writes to standard output, so a client that made the core fault received the report --
   # a stack, file paths, its own bytes -- as non-JSON lines on the protocol channel.
-  defp report(text), do: IO.binwrite(:standard_error, ["beam_mcp: ", text, "\n"])
+  defp report(text), do: write(:standard_error, ["beam_mcp: ", text, "\n"])
 end
