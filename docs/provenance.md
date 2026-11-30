@@ -217,17 +217,28 @@ statement because FIPS 204 §5.4 asks a digest signed under ML-DSA-87 for 256 bi
 strength. The name and version come from the tarball's own metadata, so a statement cannot
 describe a tarball under another name.
 
-The signature document is attested over the tarball's digest, as the SBOM is. To fetch it and
-check it (ML-DSA-87 needs an OTP whose `:crypto` links OpenSSL 3.5 or later, OTP 28.1 and up):
+The signature document is attested over the tarball's digest, as the SBOM is. GitHub's
+attestation search filters only by the predicate types it knows, so fetch every attestation for
+the digest and pick the release signature by its type. To fetch it and check it (ML-DSA-87 needs
+an OTP whose `:crypto` links OpenSSL 3.5 or later, OTP 28.1 and up):
 
 ```sh
 v=1.0.0
+t=https://github.com/ScriptKittyOS/beam_mcp/blob/main/docs/provenance.md#the-release-signature
 curl -fsSLO "https://repo.hex.pm/tarballs/beam_mcp-${v}.tar"
-gh attestation download "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp \
-  --predicate-type https://github.com/ScriptKittyOS/beam_mcp/blob/main/docs/provenance.md#the-release-signature
-head -1 sha256:*.jsonl | jq -r '.dsseEnvelope.payload' | base64 -d | jq '.predicate' > signature.json
+d=$(sha256sum "beam_mcp-${v}.tar" | cut -d' ' -f1)
+gh api "repos/ScriptKittyOS/beam_mcp/attestations/sha256:${d}" --jq '.attestations[].bundle | tojson' \
+  | jq -c --arg t "$t" 'select(.dsseEnvelope.payload | @base64d | fromjson | .predicateType == $t)' \
+  > signature.bundle.jsonl
+gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp --bundle signature.bundle.jsonl \
+  --predicate-type "$t" --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml
+head -1 signature.bundle.jsonl | jq -r '.dsseEnvelope.payload' | base64 -d | jq '.predicate' > signature.json
 elixir tools/release_signature.exs verify "beam_mcp-${v}.tar" signature.json
 ```
+
+`gh attestation verify` checks who attested the document: this repository's provenance workflow,
+through Sigstore. `tools/release_signature.exs verify` checks the signatures under the project's
+own keys, independent of GitHub and Sigstore. That second check is the one this section exists for.
 
 `verify` rebuilds the statement from the tarball and takes nothing from the document on trust
 except the signatures. It requires both algorithms unless told otherwise. A reader who relies
