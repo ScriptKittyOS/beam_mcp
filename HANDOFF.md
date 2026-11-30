@@ -25,7 +25,7 @@ happened.
   (27.3.4.20, 28.5.0.9, 29.1.3), the suite in FIPS mode under two validated OpenSSL FIPS
   providers (3.5.9, CMVP #5586, which approves ML-DSA; 3.1.2, #4985), with a negative control
   that can now fail; the weekly advisory watch; `docs/fips.md` on platforms a provider's
-  certificate does not name (FIPS 140-3 Management Manual section 7.9.2); a No-CUI notice. The
+  certificate does not name (FIPS 140-3 Management Manual section 7.9.2). The
   README recommends `~> 0.12.0`. Publish under `tools/hex-version` (Hex 2.5.3).
 - **`0.11.0` is freeze-readiness and a security floor, with two documented breaks.** The host
   contract: dispatch's third argument carries a reserved `:mcp` key (the request's `_meta`, the
