@@ -27,6 +27,11 @@ defmodule BeamMCP.Transport.PQTLSTest do
     * an independent client, OpenSSL's `s_client` (an OpenSSL 3.5 or later command; tagged
       `:openssl_cli`), reports "Negotiated TLS1.3 group: <the group>" against a server that
       allows that group.
+
+  And with an ML-DSA-87 certificate chain (`:pq_tls_mldsa`): ML-DSA-87 as the only signature
+  algorithm and ML-KEM-1024 as the only group, CNSA 2.0's two public-key algorithms in one
+  handshake. MCP is served over it and the peer certificate is signed id-ml-dsa-87; a client
+  that allows only ECDSA P-384 is refused; `s_client` reports "Signature type: mldsa87".
   """
   use ExUnit.Case, async: false
 
@@ -92,8 +97,8 @@ defmodule BeamMCP.Transport.PQTLSTest do
     port
   end
 
-  defp connect(port, cacerts, groups),
-    do: :ssl.connect(~c"127.0.0.1", port, PQTLS.client_opts(cacerts, groups), 5_000)
+  defp connect(port, cacerts, groups, kind \\ :p384),
+    do: :ssl.connect(~c"127.0.0.1", port, PQTLS.client_opts(cacerts, groups, kind), 5_000)
 
   # One MCP request over the TLS socket, HTTP/1.1, and the response read to its close.
   defp tools_list(socket) do
@@ -165,6 +170,66 @@ defmodule BeamMCP.Transport.PQTLSTest do
 
         assert out =~ "Negotiated TLS1.3 group: #{unquote(openssl_name)}", out
       end
+    end
+  end
+
+  describe "an ML-DSA-87 certificate, ML-KEM-1024 key exchange" do
+    @describetag :pq_tls_mldsa
+
+    setup do
+      %{server: server, cacerts: cacerts} = PQTLS.certs(:mldsa87)
+      %{mldsa_server: server ++ PQTLS.signature_opts(:mldsa87), mldsa_cacerts: cacerts}
+    end
+
+    test "both sides allow only ML-DSA-87 and ML-KEM-1024: TLS 1.3 completes, MCP is served, the chain is ML-DSA-87",
+         %{mldsa_server: server, mldsa_cacerts: cacerts} do
+      port = listen(server, [:mlkem1024])
+      assert {:ok, socket} = connect(port, cacerts, [:mlkem1024], :mldsa87)
+      assert {:ok, [protocol: :"tlsv1.3"]} = :ssl.connection_information(socket, [:protocol])
+
+      {:ok, peer} = :ssl.peercert(socket)
+
+      assert {:OTPCertificate, _tbs, {:SignatureAlgorithm, {2, 16, 840, 1, 101, 3, 4, 3, 19}, _},
+              _signature} = :public_key.pkix_decode_cert(peer, :otp)
+
+      response = tools_list(socket)
+      assert response =~ ~r{\AHTTP/1\.1 200 }, response
+      assert response =~ ~s("name":"echo")
+    end
+
+    test "the negative control: a client that allows only ECDSA P-384 signatures is refused",
+         %{mldsa_server: server, mldsa_cacerts: cacerts} do
+      port = listen(server, [:mlkem1024])
+
+      opts =
+        Keyword.put(
+          PQTLS.client_opts(cacerts, [:mlkem1024]),
+          :signature_algs,
+          [:ecdsa_secp384r1_sha384]
+        )
+
+      assert {:error, _alert} = :ssl.connect(~c"127.0.0.1", port, opts, 5_000)
+    end
+
+    @tag :openssl_cli
+    test "an independent client, OpenSSL's s_client, reads an ML-DSA-87 signature over ML-KEM-1024",
+         %{mldsa_server: server} do
+      port = listen(server, [:mlkem1024])
+      openssl = System.get_env("OPENSSL_CLI") || System.find_executable("openssl")
+
+      {out, _status} =
+        System.cmd(
+          "sh",
+          [
+            "-c",
+            ~s("$0" s_client -connect 127.0.0.1:#{port} -tls1_3 -groups MLKEM1024 -sigalgs mldsa87 -brief </dev/null),
+            openssl
+          ],
+          stderr_to_stdout: true
+        )
+
+      assert out =~ "Signature type: mldsa87", out
+      assert out =~ "Negotiated TLS1.3 group: MLKEM1024", out
     end
   end
 end

@@ -19,6 +19,11 @@ cover? = Code.ensure_loaded?(:cover) and :cover.modules() != []
 pq_works = &BeamMCP.Test.PQTLS.handshake?/1
 pq_tls? = pq_works.([:x25519mlkem768])
 pq_tls_cnsa? = pq_works.([:secp384r1mlkem1024]) and pq_works.([:mlkem1024])
+# `:pq_tls_mldsa`: an ML-DSA-87 certificate chain as the only signature, ML-KEM-1024 as the only
+# group: CNSA 2.0's two public-key algorithms in one TLS 1.3 handshake. Required with the CNSA
+# groups wherever PQ_TLS_REQUIRED is set: measured on the box leg and the FIPS 3.5.9 rows, not
+# assumed.
+pq_tls_mldsa? = BeamMCP.Test.PQTLS.handshake?([:mlkem1024], :mldsa87)
 
 pq_required = System.get_env("PQ_TLS_REQUIRED", "")
 
@@ -26,6 +31,12 @@ if pq_required in ["cnsa", "all"] and not pq_tls_cnsa?,
   do:
     raise(
       "PQ_TLS_REQUIRED=#{pq_required} and ML-KEM-1024 does not complete a handshake here: refused"
+    )
+
+if pq_required in ["cnsa", "all"] and not pq_tls_mldsa?,
+  do:
+    raise(
+      "PQ_TLS_REQUIRED=#{pq_required} and an ML-DSA-87 certificate does not complete a handshake here: refused"
     )
 
 if pq_required == "all" and not pq_tls?,
@@ -54,6 +65,7 @@ ExUnit.start(
     if(cover?, do: [:hot_reload], else: []) ++
       if(pq_tls?, do: [], else: [:pq_tls]) ++
       if(pq_tls_cnsa?, do: [], else: [:pq_tls_cnsa]) ++
+      if(pq_tls_mldsa?, do: [], else: [:pq_tls_mldsa]) ++
       if(openssl_cli?, do: [], else: [:openssl_cli])
 )
 

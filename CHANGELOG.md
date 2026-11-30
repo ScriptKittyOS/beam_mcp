@@ -11,6 +11,48 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+The public API (`docs/public-api.txt`) and the stated threat model (`docs/threat-model.md`) are
+unchanged, so `1.0.0` can follow this minor.
+
+### Changed: a declared property named `__struct__` is refused
+
+- `BeamMCP.Schema` refuses a schema with a property named `__struct__`, at any depth, when the
+  catalog is validated at startup and again on every call. A declared top-level property becomes
+  an atom key of the arguments the host receives, and a map whose `:__struct__` key a caller
+  fills is the shape of a forged struct: the class of hex.pm's CVE-2026-129514. No legitimate
+  schema needs the name; a catalog that used it fails at startup with the reason, before any
+  atom is made.
+
+### Added: an ML-DSA-87 certificate over ML-KEM-1024, measured (tests and pages)
+
+- `test/beam_mcp/transport/pq_tls_test.exs` also completes a TLS 1.3 handshake in which ML-DSA-87
+  is the only signature algorithm and ML-KEM-1024 the only group, the CNSA 2.0 list's two
+  public-key algorithms in one handshake, and answers an MCP request over it. The peer
+  certificate is checked as signed id-ml-dsa-87, a client allowing only ECDSA P-384 is refused,
+  and OpenSSL's `s_client` reports `Signature type: mldsa87`. The chain comes from OTP's own
+  `public_key:pkix_test_data/1`. CI's box leg and the FIPS leg's 3.5.9 rows must run it.
+
+### Added: a provisional cryptographic bill of materials
+
+- `docs/cbom.cdx.json`, CycloneDX 1.6 (strict-schema valid): the package's own cryptography,
+  the canonical digest (SHA-256, SHA-384, SHA-512), and, marked host-configured, the TLS groups
+  and signature the tests measure, each with its OID or IANA codepoint. A test holds it to
+  `BeamMCP.Connectome.Canonical.algorithms/0` and to the TLS tests. It ships in the package.
+  Provisional until the CBOM minimum elements settle.
+
+### Documentation
+
+- `docs/provenance.md`, "Release trust": what each channel proves and with what algorithm,
+  hex.pm's registry key (RSA, not rotated after its 2026-11-24 incident), the SLSA and SBOM
+  attestations (Sigstore, ECDSA P-256), the signed tag (Ed25519); all classical today, and the
+  ML-DSA-87 release signature planned before `1.0.0`.
+- `docs/fips.md`: `:sha512` where the hash is signed by ML-DSA-87 (FIPS 204 section 5.4, 256-bit
+  collision strength), `:sha384` matched under ECDSA P-384; ML-KEM-1024 alone is the CNSA 2.0
+  key exchange, SecP384r1MLKEM1024 a hybrid adding P-384. The README's TLS section and its
+  example say the same.
+- `docs/roadmap.md`: `0.13.0` now, `1.0.0` next, and after it TypeScript and Python verifiers on
+  npm and PyPI held to shared conformance vectors.
+
 ## [0.12.1] - 2026-11-30
 
 ### Fixed: the README

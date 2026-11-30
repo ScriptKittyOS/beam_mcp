@@ -148,6 +148,36 @@ RELEASE_HEX=2.5.1 tools/release_tarball.sh v0.10.1 rebuilt-0.10.1.tar
 The canonical bytes assume ASCII file names: a non-ASCII name is encoded by the machine's locale, and a test
 holds every packaged name to ASCII.
 
+## Release trust: what each channel proves, and with what
+
+A release's bytes are named by one value, the tarball's SHA-256, which is hex.pm's package
+checksum. Every channel below binds that value or the commit it is built from, and today every
+one of them signs with a classical algorithm:
+
+| channel | what it binds | signed with | what it holds against |
+|---|---|---|---|
+| hex.pm's registry | the checksum, in the registry resources a client fetches (registry v2) | RSA over SHA-512, hex.pm's registry key | an index altered by a mirror or on the network path; not a compromise of hex.pm itself |
+| Build provenance (SLSA) | the tarball's digest, built from the tag by `provenance.yml` | Sigstore: a short-lived ECDSA P-256 certificate, the signature logged in Rekor | a tarball not built from the tagged tree by that workflow |
+| SBOM attestation (CycloneDX) | the same digest | the same | an SBOM that does not describe these bytes |
+| The signed tag | the commit the tarball is built from | the maintainer's OpenPGP key, Ed25519 over SHA-512 | a moved or forged tag |
+
+What follows from the table:
+
+- **Check more than one.** The channels are independent: a consumer who checks only hex.pm's
+  registry signature is protected by that key alone. hex.pm's report of its 2026-11-24 incident
+  (CVE-2026-129514) says the registry signing key could have been read and was not rotated
+  with the other credentials; a replacement that supports rotation is under
+  hexpm/specifications#96. So the checks on this page, the attestations and the tag against
+  the bytes hex.pm serves, are the ones this project asks a consumer to run.
+- **None of them is post-quantum.** RSA, ECDSA and Ed25519 are all forgeable by a
+  cryptographically relevant quantum computer, and none of these channels offers a
+  post-quantum signature yet. The independent post-quantum check is planned before `1.0.0`: a
+  detached ML-DSA-87 signature over each release tarball, made by `beam_mcp_signer` with a key
+  held in a key management service, its public key and kid published for verifiers.
+- **The checksum is the anchor.** The tarball is canonical by construction ("The bytes are canonical
+  by construction" above), so anyone can rebuild it from the tag and compare
+  the checksum; no channel has to be trusted for that comparison.
+
 ## Releases before this page
 
 `0.5.0` and earlier carry no attestation and were built from working trees: their bytes are

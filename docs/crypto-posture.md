@@ -67,8 +67,11 @@ hands in under `opts[:private_key]`, is the separate package `beam_mcp_signer`, 
 attaches; it is never a dependency of this one. The post-quantum signature is another module
 behind the same callback, as this page said it would be, and changed nothing here: ML-DSA-87
 (FIPS 204, RFC 9964's COSE form) since `beam_mcp_signer` `0.3.0`, with ECDSA P-384 and keys held
-in AWS KMS since `0.4.0`. Transport encryption is the host's listener's; what its TLS gives,
-post-quantum key exchange included, is measured in the README's "Post-quantum TLS, measured".
+in AWS KMS since `0.4.0`, and a verifier with explicit policies since `0.5.0`. Transport
+encryption is the host's listener's; what its TLS gives, post-quantum key exchange and an
+ML-DSA-87 certificate included, is measured in the README's "Post-quantum TLS, measured". The
+package's own cryptographic use is listed in [`docs/cbom.cdx.json`](https://github.com/ScriptKittyOS/beam_mcp/blob/main/docs/cbom.cdx.json) (in the package too), a
+provisional CycloneDX cryptographic bill of materials.
 
 **It performs no cryptography on a request.** The HTTP transport's `:authorize_body` hook
 hands the host the body exactly as received so the host can verify a signature over it; the

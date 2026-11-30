@@ -10,7 +10,17 @@ gathers what `UPGRADING.md`, the README and `docs/will-not-implement.md` already
 place. The order is firm; the dates are not promised. When this page and one of those
 disagree, those are the record and this page is corrected.
 
-## Now: `0.12.0`, the quiet minor
+## Now: `0.13.0`, before the freeze
+
+Additions that leave the public API (`docs/public-api.txt`) and the stated threat model
+unchanged, so `1.0.0` can follow it: a declared property named `__struct__` refused when the
+catalog is validated; a TLS 1.3 handshake with an ML-DSA-87 certificate and ML-KEM-1024 key
+exchange measured with this package's transport; a provisional cryptographic bill of materials
+(`docs/cbom.cdx.json`); what each release-trust channel proves (`docs/provenance.md`); and
+`docs/fips.md` stating which digest matches an ML-DSA-87 signature and which TLS key exchange the
+CNSA 2.0 algorithm list names.
+
+## Before: `0.12.0`, the quiet minor
 
 `0.11.0` changed the host contract, so the stand the README's `1.0.0` condition asks for started
 again: `0.12.0` is a minor in which no public entry is added, removed or changed, measured by
@@ -36,8 +46,9 @@ documentation free of em dashes).
 
 ## Next: `1.0.0`, the freeze
 
-`1.0.0` follows once `0.12.0` has stood: the public API and the stated threat model have each
-survived a full minor release unchanged (the README's condition). From `1.0.0`, `docs/public-api.txt` is
+`1.0.0` follows `0.13.0`: the public API and the stated threat model have each survived a full
+minor release unchanged (the README's condition), through `0.12.x` and again through `0.13.0`.
+From `1.0.0`, `docs/public-api.txt` is
 frozen as `docs/api-stability.md` describes: an incompatible change ships only in a major
 version, after three minors of deprecation warnings. `UPGRADING.md` says what a `0.x`
 consumer needs to do to reach it.
@@ -51,6 +62,11 @@ Decided, in this order, each additive so no `1.x` consumer is broken by it:
 2. **Effective connectivity**: the observed graph weighted into the declared one.
 3. **The Tasks extension** of the `2026-07-28` revision: not built today and not refused
    either; an addition, like the two above.
+4. **Verifiers in TypeScript and Python**, published to npm and PyPI: the connectome's canonical
+   bytes and hash recomputed from `docs/connectome-canonical.md`, and `beam_mcp_signer`'s
+   signatures and carriers checked as its `Verify` module checks them. First a conformance
+   vector set exported from the Elixir packages' tests, which every implementation runs in CI,
+   so a disagreement between any two fails the build.
 
 Throughout: security fixes on the latest minor as `SECURITY.md` commits, dependency updates
 through Dependabot, and the protocol revisions the MCP specification publishes, tracked as

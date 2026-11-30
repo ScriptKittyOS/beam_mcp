@@ -157,13 +157,21 @@ serves. A consumer whose policy accepts only SHA-384 or SHA-512 asks the host fo
 `algorithm:` and refuses envelopes naming another: the consumer's policy, stated in the
 consumer ([`docs/connectome-canonical.md`](connectome-canonical.md), rule 9).
 
-A host under CNSA 2.0 (US National Security Systems) asks for `algorithm: :sha384` or
-`:sha512`: CNSA 2.0 specifies SHA-384 or SHA-512, and the package's default is `:sha256`,
-which is unchanged. Signatures, their algorithm and where their keys are held belong to the
-signer behind `BeamMCP.Signer`, not to this package.
+A host whose policy follows the CNSA 2.0 algorithm list asks for `algorithm: :sha384` or
+`:sha512`: the list names SHA-384 and SHA-512, and the package's default is `:sha256`, which is
+unchanged. Where the hash is then signed by ML-DSA-87, ask for `:sha512`. FIPS 204 section 5.4
+asks that a digest signed in place of a message have at least the signature's collision
+strength: 256 bits for ML-DSA-87, which SHA-512 has and SHA-384 (192 bits) does not. Under
+ECDSA P-384, a 192-bit signature, `:sha384` is matched. Signatures, their algorithm and where
+their keys are held belong to the signer behind `BeamMCP.Signer`, not to this package.
 
 A host's TLS in FIPS mode under provider 3.5.9 completes TLS 1.3 handshakes whose only key
-exchange is SecP384r1MLKEM1024 or ML-KEM-1024 (CNSA 2.0's ML-KEM parameter set), measured with
-this package's HTTP transport behind `Bandit` (`test/beam_mcp/transport/pq_tls_test.exs`, run by
-the FIPS leg). Under 3.1.2 OTP lists those groups too, and a handshake with one exits: configure
-them only under a provider that serves ML-KEM.
+exchange is SecP384r1MLKEM1024 or ML-KEM-1024, measured with this package's HTTP transport
+behind `Bandit` (`test/beam_mcp/transport/pq_tls_test.exs`, run by the FIPS leg). They are not
+the same thing for that policy: ML-KEM-1024 alone is the CNSA 2.0 key-establishment algorithm,
+while SecP384r1MLKEM1024 is a hybrid that adds P-384 to it, and CNSA 2.0 does not require a
+hybrid. With an ML-DSA-87 certificate as the only signature algorithm and ML-KEM-1024 as the only
+group, one handshake uses only CNSA 2.0's public-key algorithms; the same file measures that,
+MCP served over it, on the box leg and the FIPS 3.5.9 rows. Under 3.1.2 OTP lists the ML-KEM
+groups too, and a handshake with one exits: configure them only under a provider that serves
+ML-KEM.

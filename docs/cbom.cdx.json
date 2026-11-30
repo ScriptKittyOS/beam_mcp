@@ -1,0 +1,290 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:1a725d52-e5d6-5e76-9a1e-2c08b678184e",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "library",
+      "bom-ref": "beam_mcp",
+      "name": "beam_mcp",
+      "purl": "pkg:hex/beam_mcp"
+    },
+    "properties": [
+      {
+        "name": "beam_mcp:status",
+        "value": "provisional: kept in the tree and held by test/beam_mcp/cbom_test.exs; revised when the CBOM minimum elements settle"
+      },
+      {
+        "name": "beam_mcp:keys",
+        "value": "none: the package holds no key and makes no signature; signatures are the signer's behind BeamMCP.Signer (beam_mcp_signer)"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/sha-256",
+      "name": "SHA-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "nistQuantumSecurityLevel": 2,
+          "parameterSetIdentifier": "256"
+        },
+        "oid": "2.16.840.1.101.3.4.2.1"
+      },
+      "properties": [
+        {
+          "name": "beam_mcp:scope",
+          "value": "package: BeamMCP.Connectome.Canonical computes it through OTP :crypto (OpenSSL)"
+        },
+        {
+          "name": "beam_mcp:use",
+          "value": "the canonical connectome digest, algorithm: :sha256 (the default)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/sha-384",
+      "name": "SHA-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "nistQuantumSecurityLevel": 4,
+          "parameterSetIdentifier": "384"
+        },
+        "oid": "2.16.840.1.101.3.4.2.2"
+      },
+      "properties": [
+        {
+          "name": "beam_mcp:scope",
+          "value": "package: BeamMCP.Connectome.Canonical computes it through OTP :crypto (OpenSSL)"
+        },
+        {
+          "name": "beam_mcp:use",
+          "value": "the canonical connectome digest, algorithm: :sha384"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/sha-512",
+      "name": "SHA-512",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "nistQuantumSecurityLevel": 5,
+          "parameterSetIdentifier": "512"
+        },
+        "oid": "2.16.840.1.101.3.4.2.3"
+      },
+      "properties": [
+        {
+          "name": "beam_mcp:scope",
+          "value": "package: BeamMCP.Connectome.Canonical computes it through OTP :crypto (OpenSSL)"
+        },
+        {
+          "name": "beam_mcp:use",
+          "value": "the canonical connectome digest, algorithm: :sha512"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/ml-kem-1024",
+      "name": "ML-KEM-1024",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "encapsulate",
+            "decapsulate"
+          ],
+          "nistQuantumSecurityLevel": 5,
+          "parameterSetIdentifier": "1024"
+        },
+        "oid": "2.16.840.1.101.3.4.4.3"
+      },
+      "properties": [
+        {
+          "name": "beam_mcp:scope",
+          "value": "host-configured: the host's TLS listener through OTP ssl; measured in test/beam_mcp/transport/pq_tls_test.exs"
+        },
+        {
+          "name": "beam_mcp:tls-group",
+          "value": "mlkem1024"
+        },
+        {
+          "name": "beam_mcp:tls-codepoint",
+          "value": "TLS supported group 0x0202 (MLKEM1024)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/secp384r1mlkem1024",
+      "name": "SecP384r1MLKEM1024",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "encapsulate",
+            "decapsulate"
+          ],
+          "nistQuantumSecurityLevel": 5,
+          "parameterSetIdentifier": "1024"
+        }
+      },
+      "properties": [
+        {
+          "name": "beam_mcp:scope",
+          "value": "host-configured: the host's TLS listener through OTP ssl; measured in test/beam_mcp/transport/pq_tls_test.exs"
+        },
+        {
+          "name": "beam_mcp:tls-group",
+          "value": "secp384r1mlkem1024"
+        },
+        {
+          "name": "beam_mcp:note",
+          "value": "a hybrid: ECDH P-384 with ML-KEM-1024"
+        },
+        {
+          "name": "beam_mcp:tls-codepoint",
+          "value": "TLS supported group 0x11ED (SecP384r1MLKEM1024, RFC 10024)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/x25519mlkem768",
+      "name": "X25519MLKEM768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "encapsulate",
+            "decapsulate"
+          ],
+          "nistQuantumSecurityLevel": 3,
+          "parameterSetIdentifier": "768"
+        }
+      },
+      "properties": [
+        {
+          "name": "beam_mcp:scope",
+          "value": "host-configured: the host's TLS listener through OTP ssl; measured in test/beam_mcp/transport/pq_tls_test.exs"
+        },
+        {
+          "name": "beam_mcp:tls-group",
+          "value": "x25519mlkem768"
+        },
+        {
+          "name": "beam_mcp:note",
+          "value": "a hybrid: X25519 with ML-KEM-768; not offered in FIPS mode"
+        },
+        {
+          "name": "beam_mcp:tls-codepoint",
+          "value": "TLS supported group 0x11EC (X25519MLKEM768, RFC 10024)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/ml-dsa-87",
+      "name": "ML-DSA-87",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 5,
+          "parameterSetIdentifier": "87"
+        },
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "properties": [
+        {
+          "name": "beam_mcp:scope",
+          "value": "host-configured: the host's TLS listener through OTP ssl; measured in test/beam_mcp/transport/pq_tls_test.exs"
+        },
+        {
+          "name": "beam_mcp:tls-signature",
+          "value": "mldsa87"
+        },
+        {
+          "name": "beam_mcp:note",
+          "value": "the TLS 1.3 certificate signature in the measured handshake"
+        },
+        {
+          "name": "beam_mcp:tls-codepoint",
+          "value": "TLS signature scheme 0x0906 (mldsa87)"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "beam_mcp",
+      "dependsOn": [
+        "crypto/sha-256",
+        "crypto/sha-384",
+        "crypto/sha-512"
+      ]
+    }
+  ]
+}

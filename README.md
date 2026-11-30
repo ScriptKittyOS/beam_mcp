@@ -484,12 +484,20 @@ post-quantum key exchange, then answers an MCP request over the connection:
 
 - **X25519MLKEM768**, the hybrid most clients offer, on OTP 28 linked to OpenSSL 3.5 or later,
   outside FIPS mode. OTP's default groups accept it.
-- **SecP384r1MLKEM1024 and ML-KEM-1024**, the ML-KEM parameter set CNSA 2.0 names, outside FIPS
-  mode and in FIPS mode under OpenSSL FIPS provider 3.5.9 (CMVP #5586). In FIPS mode
-  X25519MLKEM768 is not offered: X25519 is not an approved algorithm.
+- **SecP384r1MLKEM1024 and ML-KEM-1024**, the ML-KEM parameter set on the CNSA 2.0 algorithm
+  list, outside FIPS mode and in FIPS mode under OpenSSL FIPS provider 3.5.9 (CMVP #5586). For a
+  CNSA 2.0 policy they differ: ML-KEM-1024 alone is the listed key exchange; SecP384r1MLKEM1024
+  is a hybrid that adds P-384. In FIPS mode X25519MLKEM768 is not offered: X25519 is not an
+  approved algorithm.
+- **An ML-DSA-87 certificate over ML-KEM-1024**: ML-DSA-87 as the only signature algorithm and
+  ML-KEM-1024 as the only group, so the handshake uses only the CNSA 2.0 list's public-key
+  algorithms. The peer certificate's signature is id-ml-dsa-87, a client that allows only ECDSA
+  P-384 is refused, and `s_client` reports `Signature type: mldsa87`. The test chain is made by
+  OTP's own `public_key:pkix_test_data/1`.
 
-Each is held from both sides. A server that allows only a classical group refuses the same
-client, and OpenSSL's own `s_client` reports `Negotiated TLS1.3 group:` with the group's name. CI
+Each key exchange is held from both sides. A server that allows only a classical group refuses
+the same client, and OpenSSL's own `s_client` reports `Negotiated TLS1.3 group:` with the group's
+name. CI
 runs them on the box leg (aarch64, the image's OpenSSL 3.5) and in the FIPS leg under 3.5.9, and
 those legs fail rather than skip if they do not run. An OTP linked to OpenSSL 3.0 has no ML-KEM
 group. To require post-quantum key exchange, list only those groups in your listener's options:
@@ -501,7 +509,9 @@ group. To require post-quantum key exchange, list only those groups in your list
  thousand_island_options: [
    transport_options: [
      versions: [:"tlsv1.3"],
-     supported_groups: [:secp384r1mlkem1024, :mlkem1024],
+     supported_groups: [:mlkem1024],
+     # with an ML-DSA-87 certificate and key, to sign with ML-DSA-87 only:
+     signature_algs: [:mldsa87],
      certfile: "...", keyfile: "..."
    ]
  ]}
