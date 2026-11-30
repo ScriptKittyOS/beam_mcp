@@ -121,6 +121,30 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
     end
   end
 
+  defmodule StructCatalog do
+    @behaviour BeamMCP.Catalog
+
+    @impl true
+    def capabilities do
+      %{
+        tools: [
+          %BeamMCP.ToolSpec{
+            name: :forge,
+            command_class: :observe,
+            mode: :read_only,
+            description: "f",
+            input_schema: %{
+              "type" => "object",
+              "properties" => %{"__struct__" => %{"type" => "string"}}
+            }
+          }
+        ],
+        resources: [],
+        prompts: []
+      }
+    end
+  end
+
   defp state(dispatch \\ nil) do
     me = self()
 
@@ -270,6 +294,12 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       assert error.message =~ "oneOf"
     end
 
+    test "a tool declaring a property named __struct__ is refused at startup, before any atom is made" do
+      error = assert_raise ArgumentError, fn -> Server.new(catalog: StructCatalog) end
+      assert error.message =~ ~s("__struct__" is refused)
+      assert error.message =~ "tool forge"
+    end
+
     test "each numeric bound refuses the value on its wrong side, and only there" do
       schema = fn key, bound ->
         %{"type" => "object", "properties" => %{"n" => %{"type" => "number", key => bound}}}
@@ -368,6 +398,28 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
         assert is_binary(reason)
         assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "x"}, schema)
       end
+    end
+
+    test "a property named __struct__ is refused at any depth, at startup and at call time" do
+      for schema <- [
+            %{"type" => "object", "properties" => %{"__struct__" => %{"type" => "string"}}},
+            %{
+              "type" => "object",
+              "properties" => %{
+                "a" => %{"type" => "object", "properties" => %{"__struct__" => %{}}}
+              }
+            }
+          ] do
+        assert {:error, reason} = BeamMCP.Schema.check_schema(schema), inspect(schema)
+        assert reason =~ ~s(property name "__struct__" is refused)
+        assert {:error, _} = BeamMCP.Schema.validate(%{"__struct__" => "Elixir.Foo"}, schema)
+      end
+
+      # Its neighbours stay ordinary names.
+      assert :ok =
+               BeamMCP.Schema.check_schema(%{
+                 "properties" => %{"__struct" => %{}, "struct" => %{}, "_struct_" => %{}}
+               })
     end
 
     test "and refused at call time, never dispatched, if it arrives after startup" do

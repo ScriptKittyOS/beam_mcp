@@ -130,9 +130,19 @@ defmodule BeamMCP.Schema do
 
   # A property's name is the key a client's string meets: anything else could never match,
   # so the property would be advertised and never checked.
+  #
+  # `__struct__` is refused by name, at every depth. A declared top-level property becomes an
+  # atom key of the arguments the host receives, and a map whose `:__struct__` key a caller
+  # fills is the shape of a forged struct: the class of hex.pm's CVE-2026-129514, where such
+  # maps reached code that trusted their struct-ness. No legitimate schema needs the name.
   defp check_keyword("properties", properties, where)
        when is_map(properties) and not is_struct(properties) do
     Enum.reduce_while(Enum.sort(properties), :ok, fn
+      {"__struct__", _sub}, :ok ->
+        {:halt,
+         {:error,
+          "#{where}: property name \"__struct__\" is refused: the arguments would carry the key that marks a struct"}}
+
       {name, sub}, :ok when is_binary(name) ->
         continue_or_halt(check_schema(sub, "#{where}, property #{name}"))
 

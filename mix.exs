@@ -171,7 +171,7 @@ defmodule BeamMCP.MixProject do
       # this machine and a different one on tmpfs with the same 39 files (a review lane measured
       # it); `Path.wildcard` sorts, so a glob gives one entry order everywhere. The set is the same.
       files:
-        ~w(lib/**/*.ex docs/*.md docs/public-api.txt mix.exs README.md CHANGELOG.md UPGRADING.md SECURITY.md LICENSE NOTICE LICENSES/*)
+        ~w(lib/**/*.ex docs/*.md docs/public-api.txt docs/cbom.cdx.json mix.exs README.md CHANGELOG.md UPGRADING.md SECURITY.md LICENSE NOTICE LICENSES/*)
     ]
   end
 end
