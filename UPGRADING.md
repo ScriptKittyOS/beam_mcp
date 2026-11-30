@@ -87,6 +87,12 @@ arrived as strings); a host that compared against `"true"` compares against `tru
 keyword, where it had been advertised and ignored. No public entry moved; `~> 0.10.0` admits
 the patch. Take `beam_mcp_signer` `0.2.1` beside it.
 
+**`1.0.1` is a security patch.** Take it. It bounds the size of argument-validation refusals,
+makes the stdio transport byte-exact on a real pipe, and fixes two HTTP/2 resource issues and a
+crash on a struct in a host's result (CHANGELOG, 1.0.1). No public entry moved. A host that
+sends or receives non-ASCII text over stdio now gets it unchanged, where it was mangled before.
+`~> 1.0` already admits it, so run `mix deps.update beam_mcp`.
+
 **`1.0.0` breaks nothing.** No public entry, wire byte, exported byte, default or host
 contract moved; the code under `lib/` is `0.13.0`'s. It uses no `0.x` documented-break
 sentence. Raise the pin to `~> 1.0`. `beam_mcp_signer` `1.0.0` resolves beside it; its `0.5.0`

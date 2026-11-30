@@ -44,7 +44,7 @@ removes a callable arity and is a change to the entry), then markers:
 
 `R` is a release number, or the word `Unreleased` while the change waits in the CHANGELOG's
 Unreleased section; the release that ships it writes its number in
-(`MIX_ENV=test mix run -e 'BeamMCP.PublicAPI.release_markers!("1.0.0")'`, one step of cutting
+(`MIX_ENV=test mix run -e 'BeamMCP.PublicAPI.release_markers!("1.0.1")'`, one step of cutting
 a release), and the census refuses a leftover `Unreleased` once that section is empty. That
 step is the one place that knows the release's number, so it holds the three rules the census
 cannot: with a `removed_in=Unreleased` line in the file it refuses a patch number, and on
