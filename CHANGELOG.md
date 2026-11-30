@@ -11,6 +11,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added: a release signature
+
+- Each release tarball is signed with the project's release keys, ML-DSA-87 (FIPS 204) and
+  ECDSA P-384 (FIPS 186-5), both held in AWS KMS. The signatures cover a five-line statement
+  that names the tarball by its SHA-256 (hex.pm's checksum) and its SHA-512. `provenance.yml`
+  signs on a run that claims a release, after holding the tarball to the bytes hex.pm serves.
+  The signature document is attested over the tarball's digest.
+  `tools/release_signature.exs verify` checks it under the keys in `release-keys/`, with every
+  algorithm the reader names required (`docs/provenance.md`). This is the independent
+  post-quantum check the release-trust table asked for. `0.13.0` is signed after its release by
+  a manual run with `ref: v0.13.0`, which `provenance.yml` now takes, as `beam_mcp_signer`'s
+  does. No code in the package changes. The public API and the threat model are unchanged.
+
 ## [0.13.0] - 2026-11-30
 
 The public API (`docs/public-api.txt`) and the stated threat model (`docs/threat-model.md`) are

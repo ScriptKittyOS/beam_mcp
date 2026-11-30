@@ -1,0 +1,6 @@
+%{
+  "beam_mcp": {:hex, :beam_mcp, "0.13.0", "e73c982c1b51fca28a224ad6cec6566b82bf3db2e802475e043cb203896728b3", [:mix], [{:bandit, "~> 1.15", [hex: :bandit, repo: "hexpm", optional: true]}, {:jason, "~> 1.4", [hex: :jason, repo: "hexpm", optional: false]}, {:plug, "~> 1.16", [hex: :plug, repo: "hexpm", optional: true]}, {:telemetry, "~> 1.0", [hex: :telemetry, repo: "hexpm", optional: false]}], "hexpm", "30e98c64f183d7bff5218ec5172aab4f3d2ce97f253acf070c565f72fdd18eaf"},
+  "beam_mcp_signer": {:hex, :beam_mcp_signer, "0.5.0", "a5b0eebc3dda4748d22d7d691d64ec20bd2056df7c5d469b8a3efb40936b9f60", [:mix], [{:beam_mcp, "~> 0.7", [hex: :beam_mcp, repo: "hexpm", optional: false]}], "hexpm", "e6ef80a6625a6d6d5abc8727036fca6971ed66358d66f2fd1143b5ee2c0974ba"},
+  "jason": {:hex, :jason, "1.4.5", "2e3a008590b0b8d7388c20293e9dcc9cf3e5d642fd2a114e4cbbb52e595d940a", [:mix], [{:decimal, "~> 1.0 or ~> 2.0 or ~> 3.0", [hex: :decimal, repo: "hexpm", optional: true]}], "hexpm", "b0c823996102bcd0239b3c2444eb00409b72f6a140c1950bc8b457d836b30684"},
+  "telemetry": {:hex, :telemetry, "1.4.3", "d0333fa869361e6833d6ff8e806ff4d8553fe1332fcce0af86c7381951a1dc2f", [:rebar3], [], "hexpm", "17a63581cf2e832a238287f5fe6811e8ca1f333249f1376ad653164a3c4770d4"},
+}

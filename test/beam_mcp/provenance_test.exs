@@ -27,23 +27,27 @@ defmodule BeamMCP.ProvenanceTest do
     assert wf =~ "https://repo.hex.pm/tarballs/beam_mcp-"
     assert wf =~ "gh attestation verify"
 
-    # On a tag a digest mismatch fails the run; off a tag the tarball is nobody's release and
+    # On a run that claims a release (a tag's own run, or a manual run given a release tag as
+    # `ref`) a digest mismatch fails the run; on a branch head the tarball is nobody's release and
     # the same mismatch is NOT MEASURED -- a manual run must be able to be green, or it proves
     # nothing (a review lane found the proof run red by construction). Pinned by BEHAVIOUR: the
     # step's script is lifted from the file and run, with a curl that answers 200 and bytes
-    # that do not match, under each ref type. A shape pin cannot enumerate shapes (two lanes'
+    # that do not match, claimed and not. A shape pin cannot enumerate shapes (two lanes'
     # plants passed one); running the step is the exact pin, and it costs a fake curl.
-    # Four cases: a 200 with the wrong bytes, and a 404, each on and off a tag. The fake curl
+    # Four cases: a 200 with the wrong bytes, and a 404, each claimed and not. The fake curl
     # answers the code it is given; the fake gh is on the same PATH so no plant can reach the
     # real one (a lane found the real gh reached under a plant that skipped the mismatch).
-    for {on_tag, code, expected_exit, expected_line} <- [
+    for {claimed, code, expected_exit, expected_line} <- [
           {"false", "200", 0, "NOT MEASURED: hex.pm serves"},
           {"true", "200", 1, "FAIL: the published tarball is not the bytes"},
           {"false", "404", 0, "NOT MEASURED: hex.pm answered 404"},
           {"true", "404", 1, "FAIL: hex.pm answered 404"}
         ] do
-      {out, exit} = run_hex_step(wf, on_tag, code)
-      assert exit == expected_exit, "ON_TAG=#{on_tag} code=#{code}: exit #{exit}, output:\n#{out}"
+      {out, exit} = run_hex_step(wf, claimed, code)
+
+      assert exit == expected_exit,
+             "CLAIMED=#{claimed} code=#{code}: exit #{exit}, output:\n#{out}"
+
       assert out =~ expected_line
       # On a 200 the fake's bytes were read and hashed: the step compared real digests.
       if code == "200",
@@ -76,7 +80,7 @@ defmodule BeamMCP.ProvenanceTest do
   # run by bash with a fake curl on PATH that writes a file and answers 200 -- so the bytes
   # published (sha256 of "hello") never equal the built digest given, and the mismatch branch is
   # the one exercised. A fake gh is never reached on a mismatch.
-  defp run_hex_step(wf, on_tag, code) do
+  defp run_hex_step(wf, claimed, code) do
     [_, rest] =
       String.split(wf, "verify the attestation against the bytes hex.pm serves for this version",
         parts: 2
@@ -111,7 +115,7 @@ defmodule BeamMCP.ProvenanceTest do
         stderr_to_stdout: true,
         env: [
           {"PATH", Path.join(dir, "bin") <> ":" <> System.get_env("PATH")},
-          {"ON_TAG", on_tag},
+          {"CLAIMED", claimed},
           {"GITHUB_REPOSITORY", "ScriptKittyOS/beam_mcp"},
           {"GH_TOKEN", "unused"}
         ]
@@ -119,6 +123,79 @@ defmodule BeamMCP.ProvenanceTest do
     after
       File.rm_rf!(dir)
     end
+  end
+
+  test "the sign job signs only a claimed release, in the release-signing environment, through OIDC, and checks what a consumer downloads" do
+    wf = File.read!(@workflow)
+    [_, attest] = String.split(wf, ~r/^  attest:$/m, parts: 2)
+    [attest, sign] = String.split(attest, ~r/^  sign:$/m, parts: 2)
+
+    # The attest job decides whether the run claims a release, and the sign job runs only then:
+    # after the tarball has been held to hex.pm's bytes, never on a branch head.
+    assert attest =~ "claimed: ${{ steps.build.outputs.claimed }}"
+
+    # The hex.pm step's CLAIMED (run above with each value) is the build step's answer, which is
+    # true only on a tag's own run or a manual run given a release tag, never a constant.
+    assert attest =~ "CLAIMED: ${{ steps.build.outputs.claimed }}"
+    assert attest =~ ~s|"${GITHUB_SHA}") claimed="${{ github.ref_type == 'tag' }}" ;;|
+    assert attest =~ ~s|v*) git rev-parse --verify --quiet "refs/tags/${ref}"|
+    assert sign =~ ~r/^    needs: attest$/m
+    assert sign =~ ~r/^    if: needs.attest.outputs.claimed == 'true'$/m
+    assert sign =~ ~r/^    environment: release-signing$/m
+    assert sign =~ ~r/^      id-token: write$/m
+
+    # No stored AWS credential: the OIDC token is exchanged in the signing step for a session
+    # of the role, whose ARN is an environment secret. The keys are named by alias.
+    refute wf =~ ~r/AWS_ACCESS_KEY_ID:|secrets\.AWS_/
+    assert sign =~ "secrets.RELEASE_SIGNING_ROLE_ARN"
+    assert sign =~ "audience=sts.amazonaws.com"
+    assert sign =~ "assume-role-with-web-identity"
+    assert sign =~ "--duration-seconds 900"
+    refute sign =~ ~r/arn:aws:/
+    assert sign =~ "RELEASE_KEY_MLDSA87: alias/company-release-beam-mcp-ml-dsa-87"
+    assert sign =~ "RELEASE_KEY_P384: alias/company-release-beam-mcp-p384"
+
+    # Signed by the published signer, the document attested, then fetched and verified the way
+    # docs/provenance.md tells a consumer to.
+    assert sign =~ ~s(tools/release_signature.exs sign "${TARBALL}" beam_mcp "${VERSION}")
+    assert sign =~ "predicate-path: ${{ env.SIGNATURE }}"
+    assert sign =~ "gh attestation download"
+    assert sign =~ ~s(tools/release_signature.exs verify "${TARBALL}" fetched/downloaded.json)
+
+    page = File.read!("docs/provenance.md")
+    [_, type] = Regex.run(~r/PREDICATE_TYPE: (\S+)/, sign)
+    assert page =~ type
+
+    assert type ==
+             "https://github.com/ScriptKittyOS/beam_mcp/blob/main/docs/provenance.md#the-release-signature"
+
+    assert page =~ "## The release signature"
+
+    script = File.read!("tools/release_signature.exs")
+    assert script =~ ~s(Mix.install([{:beam_mcp_signer, "== 0.5.0"}])
+
+    assert File.read!("tools/release_signature.lock") =~
+             ~s("beam_mcp_signer": {:hex, :beam_mcp_signer, "0.5.0")
+  end
+
+  test "release-keys/ holds exactly the two release keys, each named by its fingerprint, and the page lists them" do
+    page = File.read!("docs/provenance.md")
+
+    keys =
+      for path <- Path.wildcard("release-keys/*.pem") do
+        [{:SubjectPublicKeyInfo, der, :not_encrypted}] = :public_key.pem_decode(File.read!(path))
+        fp = :crypto.hash(:sha256, der) |> Base.encode16(case: :lower)
+
+        [_, scheme, prefix] =
+          Regex.run(~r/^([a-z0-9_]+)-([0-9a-f]{16})\.pem$/, Path.basename(path))
+
+        assert String.starts_with?(fp, prefix), "#{path} is not named by its fingerprint #{fp}"
+        assert page =~ fp, "docs/provenance.md does not list #{path}'s fingerprint #{fp}"
+        {scheme, byte_size(der)}
+      end
+
+    # ML-DSA-87's SubjectPublicKeyInfo is 2,614 bytes (RFC 9881), P-384's 120.
+    assert Enum.sort(keys) == [{"ecdsa_p384_sha384", 120}, {"mldsa87", 2614}]
   end
 
   test "the README and the page make the claim, and the page names the measurements" do
@@ -237,7 +314,11 @@ defmodule BeamMCP.ProvenanceTest do
 
     script = File.read!("tools/release_tarball.sh")
     assert script =~ "tools/hex-version"
-    assert File.read!(".github/workflows/provenance.yml") =~ "< tools/hex-version"
+    # CI reads the pin from the tree it builds (a manual run on an older tag gets that tag's
+    # Hex) and hands it to the script as RELEASE_HEX.
+    wf = File.read!(".github/workflows/provenance.yml")
+    assert wf =~ ~s|git show "${INPUT_REF:-${GITHUB_SHA}}:tools/hex-version"|
+    assert wf =~ ~s|echo "RELEASE_HEX=${hex}" >> "$GITHUB_ENV"|
   end
 
   defp installed_hex do
