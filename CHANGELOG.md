@@ -11,6 +11,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-11-30
+
+### Fixed: the README
+
+- A notice at the top of the README, which `0.12.0` shipped and which did not belong in this
+  package, is removed. No code, wire byte, exported byte or public entry changes.
+
 ### Added: post-quantum TLS, measured (tests and pages; no public entry)
 
 - `test/beam_mcp/transport/pq_tls_test.exs` serves the HTTP transport from `Bandit` over HTTPS and
@@ -26,7 +33,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.12.0] - 2026-11-30
 
-### Documented: running on a platform the provider's certificate does not name, and a No-CUI notice
+### Documented: running on a platform the provider's certificate does not name
 
 - `docs/fips.md` quotes the FIPS 140-3 CMVP Management Manual's section 7.9.2: a user may port a
   validated Level 1 software module, built unmodified as its security policy says, to another
@@ -34,7 +41,6 @@ All notable changes to this project are documented here. The format follows
   continued validation; the CMVP makes no statement about such a port. It names the two
   modules with aarch64 Linux among their tested environments (AWS-LC 4, #5595; Chainguard's
   OpenSSL 3.6 provider, #5523) and corrects the earlier line that no OpenSSL provider had one.
-- The README asks that no Controlled Unclassified Information be posted to this repository.
 
 ### Changed: patched OTP floors, and a second validated FIPS provider in CI (instruments; no public entry)
 

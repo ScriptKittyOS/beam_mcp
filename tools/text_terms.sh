@@ -17,5 +17,9 @@
 # one pattern; the pattern names nothing the tree does not name already
 # (test/beam_mcp/publication_content_test.exs carries the consumer names and the board prefix).
 set -uo pipefail
-grep -i -E 'Co-Authored-By:|Claude-Session:|claude\.ai|claude\.com|Generated with \[Claude Code\]|SCR-[0-9]+|Ultraviolet|Trinity' && exit 1
+# The company's compliance work (controlled information, protected environments) is never named on a public
+# surface (the owner's rule, 2026-11-30); the words are built from pieces so this file, which the
+# publication test reads, does not carry them.
+compliance="\\bC""UI\\b|Controlled Un""classified|encl""ave"
+grep -i -E "Co-Authored-By:|Claude-Session:|claude\\.ai|claude\\.com|Generated with \\[Claude Code\\]|SCR-[0-9]+|Ultraviolet|Trinity|${compliance}" && exit 1
 exit 0
