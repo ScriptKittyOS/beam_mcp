@@ -13,7 +13,7 @@ says **BREAKING**, which the census requires.
 
 ## The rule for `0.x`
 
-Breaks land at the **minor** position and nowhere else. Pin `~> 0.11.0` (the current minor,
+Breaks land at the **minor** position and nowhere else. Pin `~> 0.12.0` (the current minor,
 three numbers), not `~> 0.11`: the tighter pin stops at the next minor, which is where the
 next documented break can be, so a routine `mix deps.update` never carries you across one.
 To move a minor: read the release's rows below and their CHANGELOG entries, apply each "how
@@ -81,6 +81,10 @@ arrived as strings); a host that compared against `"true"` compares against `tru
 keyword, where it had been advertised and ignored. No public entry moved; `~> 0.10.0` admits
 the patch. Take `beam_mcp_signer` `0.2.1` beside it.
 
+**`0.12.0` breaks nothing.** No public entry, wire byte, exported byte or default moved; the
+package's code is `0.11.0`'s. Raise the pin to `~> 0.12.0`. `beam_mcp_signer` `0.4.0`
+(requirement `~> 0.7`) resolves beside it.
+
 **`0.11.0` breaks two things, and raises a security floor.** Dispatch's third argument is your
 `dispatch_opts` followed by one reserved key, `:mcp`, holding the request's `_meta`, the
 client's capabilities and the revision it is served under: a host whose `dispatch_opts` has
@@ -120,11 +124,14 @@ Stated here so nobody infers it from a plan's label or a folder's name:
    work had to land first, so that `1.0.0` freezes this package's own call surface and nothing
    a shared contract or a sibling system may still move; it changed the host contract, so the
    clock restarts at `0.11.0`.
-7. **`0.11.0`**, this release: freeze-readiness and a security floor. Two documented breaks
+7. **`0.11.0`**: freeze-readiness and a security floor. Two documented breaks
    (the host contract, the exported bytes), the wire's bytes stable across OTP releases, the
    growth table, and `Bandit` `~> 1.15`.
-8. **`0.12.0`**, the quiet minor: the "full minor release unchanged" for `0.11.0`'s surface,
-   measured by `docs/public-api.txt` not moving.
+8. **`0.12.0`**, this release, the quiet minor: the "full minor release unchanged" for
+   `0.11.0`'s surface, measured by `docs/public-api.txt` not moving. Instruments and pages: the
+   patched OTP floors of 2026-11-24, the suite in FIPS mode under two validated OpenSSL FIPS
+   providers (3.5.9, which approves ML-DSA, and 3.1.2), the weekly advisory watch, and
+   `docs/fips.md` on running where a provider's certificate names no platform of yours.
 9. **`1.0.0`**, after `0.12.0` has stood: the surface frozen as `docs/api-stability.md` says.
 
 ## What `1.0` will ask
