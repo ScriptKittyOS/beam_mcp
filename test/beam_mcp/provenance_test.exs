@@ -129,6 +129,7 @@ defmodule BeamMCP.ProvenanceTest do
     wf = File.read!(@workflow)
     [_, attest] = String.split(wf, ~r/^  attest:$/m, parts: 2)
     [attest, sign] = String.split(attest, ~r/^  sign:$/m, parts: 2)
+    [sign, check] = String.split(sign, ~r/^  check-signature:$/m, parts: 2)
 
     # The attest job decides whether the run claims a release, and the sign job runs only then:
     # after the tarball has been held to hex.pm's bytes, never on a branch head.
@@ -140,7 +141,10 @@ defmodule BeamMCP.ProvenanceTest do
     assert attest =~ ~s|"${GITHUB_SHA}") claimed="${{ github.ref_type == 'tag' }}" ;;|
     assert attest =~ ~s|v*) git rev-parse --verify --quiet "refs/tags/${ref}"|
     assert sign =~ ~r/^    needs: attest$/m
-    assert sign =~ ~r/^    if: needs.attest.outputs.claimed == 'true'$/m
+
+    assert sign =~
+             ~r/^    if: needs.attest.outputs.claimed == 'true' && inputs.mode != 'check-only'$/m
+
     assert sign =~ ~r/^    environment: release-signing$/m
     assert sign =~ ~r/^      id-token: write$/m
 
@@ -155,15 +159,28 @@ defmodule BeamMCP.ProvenanceTest do
     assert sign =~ "RELEASE_KEY_MLDSA87: alias/company-release-beam-mcp-ml-dsa-87"
     assert sign =~ "RELEASE_KEY_P384: alias/company-release-beam-mcp-p384"
 
-    # Signed by the published signer, the document attested, then fetched and verified the way
-    # docs/provenance.md tells a consumer to.
+    # Signed by the published signer and the document attested. The consumer's check is its own
+    # job, holding no signing credential: it runs after a signature, or alone (`mode:
+    # check-only`) against a release already signed, and fetches and verifies the way
+    # docs/provenance.md tells a consumer to. GitHub's attestation search refuses a predicate type
+    # it does not know (HTTP 422, measured on the first signing run), so the check selects by type
+    # after fetching, and verifies the Sigstore bundle with --bundle.
     assert sign =~ ~s(tools/release_signature.exs sign "${TARBALL}" beam_mcp "${VERSION}")
     assert sign =~ "predicate-path: ${{ env.SIGNATURE }}"
-    assert sign =~ "gh attestation download"
-    assert sign =~ ~s(tools/release_signature.exs verify "${TARBALL}" fetched/downloaded.json)
+    refute sign =~ "GH_TOKEN"
+    assert check =~ ~r/^    needs: \[attest, sign\]$/m
+    assert check =~ "needs.sign.result == 'success'"
+    assert check =~ "needs.sign.result == 'skipped' && inputs.mode == 'check-only'"
+    refute check =~ ~r/id-token|environment:|secrets\./
+    refute check =~ "gh attestation download"
+    assert check =~ ".predicateType == $t"
+    assert check =~ "--bundle signature.bundle.jsonl"
+    assert check =~ ~s(tools/release_signature.exs verify "${TARBALL}" "signature-${i}.json")
 
     page = File.read!("docs/provenance.md")
     [_, type] = Regex.run(~r/PREDICATE_TYPE: (\S+)/, sign)
+    assert check =~ "PREDICATE_TYPE: " <> type
+    assert page =~ "--bundle signature.bundle.jsonl"
     assert page =~ type
 
     assert type ==
