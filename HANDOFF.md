@@ -15,6 +15,11 @@ happened.
 
 ## State
 
+- **The release Hex is 2.7.0 from `1.0.0`** (`tools/hex-version`; 0.11.0 to 0.13.0 were built
+  with 2.5.3). Hex 2.6.0 and later prompt for the two-factor code on a docs-only publish, so
+  `HEX_OTP` is no longer needed there, and record the building Hex in the metadata, so each Hex
+  gives its own checksum (`docs/provenance.md`). Before publishing: `mix local.hex 2.7.0 --force`
+  from inside the clone. CI's gate already ran on Hex 2.7.0.
 - **`0.13.0` is the last minor before `1.0.0`**, and keeps the stand: `docs/public-api.txt` did
   not move (`release_markers!("0.13.0")` wrote nothing) and `docs/threat-model.md` is
   `0.12.0`'s. One refusal is added at catalog build: a declared property named `__struct__`.

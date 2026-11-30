@@ -27,7 +27,9 @@
 # the same commit gives a different checksum under 2.5.1 and under 2.5.2 or later. The
 # publisher and CI must therefore build with the same Hex, and the script refuses any other
 # with the command that installs the pinned one. RELEASE_HEX=<version> overrides the pin to
-# reproduce a release built before it: 0.10.1 and earlier were built with Hex 2.5.1.
+# reproduce a release built before it: 0.10.1 and earlier were built with Hex 2.5.1, 0.11.0 to
+# 0.13.0 with Hex 2.5.3. From Hex 2.6.0 the metadata records the Hex that built the package
+# (`build_env`), so every Hex version gives its own checksum (docs/provenance.md has the table).
 # Needs bash, git, and sha256sum or shasum.
 set -euo pipefail
 ref=${1:?ref (a tag or commit)}; out=${2:?output tarball path}; publish=${3:-}
