@@ -136,13 +136,20 @@ OTP 28), and installs the same Hex from the same file. The tarball carries no co
 Hex is what packages it, which is why Hex is pinned: 2.4.0 and 2.5.1 gave byte-identical
 tarballs of one commit (measured), but 2.5.2 (hex_core 0.20) sorts the tarball's entries and its
 metadata `files` list, so the same commit has a different checksum under 2.5.1 and under 2.5.2
-or later (measured 2026-10-19). **Releases up to and including 0.10.1 were built with Hex 2.5.1**
-and reproduce byte for byte only under it; from 0.11.0, the first release cut under the pin,
-with Hex 2.5.3:
+or later (measured 2026-10-19). From Hex 2.6.0 the package's metadata also records the Hex that
+built it (`build_env`), so each Hex version gives its own checksum for one tree (measured on
+`v0.13.0`: Hex 2.5.3 `30e98c64…`, the published one; 2.6.0 `c543f222…`; 2.7.0 `1116e3b3…`).
+A release reproduces byte for byte only under the Hex that built it:
+
+| releases | built with |
+|---|---|
+| up to and including 0.10.1 | Hex 2.5.1 |
+| 0.11.0 to 0.13.0, the first cut under the pin | Hex 2.5.3 |
+| from 1.0.0 | Hex 2.7.0 |
 
 ```sh
-mix local.hex 2.5.1 --force    # from inside the clone: a version manager keeps one Hex per Elixir
-RELEASE_HEX=2.5.1 tools/release_tarball.sh v0.10.1 rebuilt-0.10.1.tar
+mix local.hex 2.5.3 --force    # from inside the clone: a version manager keeps one Hex per Elixir
+RELEASE_HEX=2.5.3 tools/release_tarball.sh v0.13.0 rebuilt-0.13.0.tar
 ```
 
 The canonical bytes assume ASCII file names: a non-ASCII name is encoded by the machine's locale, and a test
