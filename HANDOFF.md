@@ -3,10 +3,10 @@ SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# HANDOFF: beam_mcp, release 0.12.0 prepared (the quiet minor); publish and tag are the owner's
+# HANDOFF: beam_mcp, release 0.13.0 prepared (the last minor before 1.0.0); publish and tag are the owner's
 
 Tag and publish are owner steps: never `mix hex.publish`, never push a tag, never bump the
-version in `mix.exs`. For 0.12.0 the version bump is this release commit, reviewed like any
+version in `mix.exs`. For 0.13.0 the version bump is this release commit, reviewed like any
 other change; publishing and tagging remain the owner's, in the order the runbook below gives.
 
 The slice records (plans, findings, lane reports, signoffs, archived gate runs) live in the
@@ -15,6 +15,18 @@ happened.
 
 ## State
 
+- **`0.13.0` is the last minor before `1.0.0`**, and keeps the stand: `docs/public-api.txt` did
+  not move (`release_markers!("0.13.0")` wrote nothing) and `docs/threat-model.md` is
+  `0.12.0`'s. One refusal is added at catalog build: a declared property named `__struct__`.
+  Instruments and pages: an ML-DSA-87 certificate over ML-KEM-1024 in TLS 1.3, required on CI's
+  box leg and on the FIPS leg's provider-3.5.9 rows (`PQ_TLS_REQUIRED`), where it passed in FIPS
+  mode on x86_64 and aarch64; a provisional CycloneDX 1.6 CBOM (`docs/cbom.cdx.json`, shipped);
+  "Release trust" in `docs/provenance.md`; CNSA-precise digests in `docs/fips.md`. The wire's
+  ten recorded version lines re-taken and the two cross-OTP hashes re-pinned; each new body, with
+  its one `0.13.0` set back to `0.12.1`, hashes to the old pin (measured). The atom-table test
+  checks each caller key by name and bounds the counter, after one unexplained local red of the
+  exact-count form. The README recommends `~> 0.13.0`. Publish under `tools/hex-version`
+  (Hex 2.5.3).
 - **`0.12.0` is the quiet minor**: the "full minor release unchanged" the README's `1.0.0`
   condition asks of `0.11.0`'s surface. No public entry added, removed, renamed, hidden or
   changed in arity (`docs/public-api.txt` did not move; `release_markers!("0.12.0")` wrote
@@ -203,7 +215,7 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 - The `2025-11-25` revision is served on stdio only; over HTTP the conformance row for it is
   0 / 30 by design, and the README says so beside the number.
 
-## The release steps, the runbook (followed for 0.6.0 to 0.11.0; the same for 0.12.0)
+## The release steps, the runbook (followed for 0.6.0 to 0.12.1; the same for 0.13.0)
 
 1. The release PR merged to `main` by rebase (the ruleset requires two green checks); `main`
    is then the release commit.
