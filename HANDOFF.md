@@ -237,6 +237,12 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 
 ## The release steps, the runbook (followed for 0.6.0 to 1.0.0; the same for 1.0.1)
 
+0. **A security pass before every release, no exception.** Independent review lanes over
+   `docs/security-review.md`'s checklist for both packages, the dependency audit (`tools/audit.sh`
+   on both locks), and an audit of what the tarball will contain. Every finding is reproduced,
+   then fixed with a test that fails without it, or recorded as a gap, before the release PR.
+   1.0.0 shipped without one, and the pass that followed found a high-severity memory
+   exhaustion and a stdio defect; 1.0.1 carried the fixes.
 1. The release PR merged to `main` by rebase (the ruleset requires two green checks); `main`
    is then the release commit.
 2. The gate on that commit, sixteen `pass`, output recorded by command and exit code (the
