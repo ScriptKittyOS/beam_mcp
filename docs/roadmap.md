@@ -10,7 +10,15 @@ gathers what `UPGRADING.md`, the README and `docs/will-not-implement.md` already
 place. The order is firm; the dates are not promised. When this page and one of those
 disagree, those are the record and this page is corrected.
 
-## Now: `0.13.0`, before the freeze
+## Now: `1.0.0`, the freeze
+
+`1.0.0` followed `0.13.0`: the public API and the stated threat model had each survived a full
+minor release unchanged (the README's condition), through `0.12.x` and again through `0.13.0`.
+`docs/public-api.txt` is frozen as `docs/api-stability.md` describes: an incompatible change
+ships only in a major version, after three minors of deprecation warnings. Each release's
+tarball carries a release signature, ML-DSA-87 and ECDSA P-384 (`docs/provenance.md`).
+
+## Before: `0.13.0`, before the freeze
 
 Additions that leave the public API (`docs/public-api.txt`) and the stated threat model
 unchanged, so `1.0.0` can follow it: a declared property named `__struct__` refused when the
@@ -43,15 +51,6 @@ advisories published against earlier releases.
 instruments and pages, no public entry added, removed or changed (the suite in FIPS mode in CI
 on the validated OpenSSL FIPS provider, a CycloneDX SBOM attested to each release tarball, the
 documentation free of em dashes).
-
-## Next: `1.0.0`, the freeze
-
-`1.0.0` follows `0.13.0`: the public API and the stated threat model have each survived a full
-minor release unchanged (the README's condition), through `0.12.x` and again through `0.13.0`.
-From `1.0.0`, `docs/public-api.txt` is
-frozen as `docs/api-stability.md` describes: an incompatible change ships only in a major
-version, after three minors of deprecation warnings. `UPGRADING.md` says what a `0.x`
-consumer needs to do to reach it.
 
 ## After `1.0.0`: additions at the minor
 

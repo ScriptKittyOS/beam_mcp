@@ -11,6 +11,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-30
+
+The first stable release. `docs/public-api.txt` is frozen as it stands here: from now on an
+incompatible change to any line of it ships only in a major, after three minors of
+`@deprecated` warning (`docs/api-stability.md`). Nothing moved from `0.13.0`: no public entry,
+wire byte, exported byte, default or host contract, and the code under `lib/` is `0.13.0`'s.
+`docs/threat-model.md` is unchanged. This release uses no `0.x` documented-break sentence.
+Raise the pin to `~> 1.0`.
+
 ### Added: a release signature
 
 - Each release tarball is signed with the project's release keys, ML-DSA-87 (FIPS 204) and
@@ -23,6 +32,15 @@ All notable changes to this project are documented here. The format follows
   post-quantum check the release-trust table asked for. `0.13.0` is signed after its release by
   a manual run with `ref: v0.13.0`, which `provenance.yml` now takes, as `beam_mcp_signer`'s
   does. No code in the package changes. The public API and the threat model are unchanged.
+- The check a consumer runs is its own CI job, holding no signing credential. It fetches every
+  attestation for the digest and selects the release signature by its predicate type, because
+  GitHub's attestation search refuses a type it does not know. `mode: check-only` re-checks a
+  release already signed.
+
+### Changed: the README recommends `~> 1.0`
+
+- From `1.0.0` a minor is compatible, so the README's requirement is `~> 1.0`, which stops
+  before `2.0.0`. The `0.x` advice, the current minor at three numbers, ends here.
 
 ## [0.13.0] - 2026-11-30
 

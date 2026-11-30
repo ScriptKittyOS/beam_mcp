@@ -5,15 +5,21 @@ SPDX-License-Identifier: Apache-2.0
 
 # Upgrading
 
-From any `0.x` to the next, and what `1.0` will ask. The policy this follows is
+From any `0.x` to the next, and to `1.0`. The policy this follows is
 `docs/api-stability.md`; the surface it applies to is `docs/public-api.txt`; every break below
 has its full entry in `CHANGELOG.md` under the heading the table names: from `0.5.0` on with
 a "how to tell whether you are affected" sentence, and from `0.6.0` on under a heading that
 says **BREAKING**, which the census requires.
 
-## The rule for `0.x`
+## The rule from `1.0.0`
 
-Breaks land at the **minor** position and nowhere else. Pin `~> 0.13.0` (the current minor,
+The package follows semantic versioning: an incompatible change to any line of
+`docs/public-api.txt` ships only in a major, after three minors of `@deprecated` warning; a
+minor adds and deprecates; a patch fixes. Pin `~> 1.0`.
+
+## The rule for `0.x` (to `0.13.0`)
+
+Breaks landed at the **minor** position and nowhere else. Pin `~> 0.13.0` (the current minor,
 three numbers), not `~> 0.13`: the tighter pin stops at the next minor, which is where the
 next documented break can be, so a routine `mix deps.update` never carries you across one.
 To move a minor: read the release's rows below and their CHANGELOG entries, apply each "how
@@ -81,6 +87,11 @@ arrived as strings); a host that compared against `"true"` compares against `tru
 keyword, where it had been advertised and ignored. No public entry moved; `~> 0.10.0` admits
 the patch. Take `beam_mcp_signer` `0.2.1` beside it.
 
+**`1.0.0` breaks nothing.** No public entry, wire byte, exported byte, default or host
+contract moved; the code under `lib/` is `0.13.0`'s. It uses no `0.x` documented-break
+sentence. Raise the pin to `~> 1.0`. `beam_mcp_signer` `1.0.0` resolves beside it; its `0.5.0`
+(requirement `~> 0.7`) stops before `1.0.0` and does not.
+
 **`0.13.0` breaks nothing a legitimate catalog uses.** One refusal is added: a schema that
 declares a property named `__struct__`, at any depth, is refused when the catalog is validated
 at startup, with the reason, before any atom is made (CHANGELOG, "Changed: a declared property
@@ -143,11 +154,14 @@ Stated here so nobody infers it from a plan's label or a folder's name:
 9. **`1.0.0`**, after `0.12.0` has stood: the surface frozen as `docs/api-stability.md` says.
    *Superseded 2026-11-30, appended not edited:* `0.12.0` stood, and `0.13.0` came before the
    freeze with the public API and the stated threat model unchanged, so the stand holds.
-10. **`0.13.0`**, this release: the `__struct__` refusal, an ML-DSA-87 certificate over
+10. **`0.13.0`**: the `__struct__` refusal, an ML-DSA-87 certificate over
    ML-KEM-1024 measured in TLS 1.3 (in CI, and in FIPS mode under provider 3.5.9), a provisional
    CycloneDX cryptographic bill of materials, and "Release trust" in `docs/provenance.md`.
    `docs/public-api.txt` and `docs/threat-model.md` did not move.
 11. **`1.0.0`**, after `0.13.0`: the surface frozen as `docs/api-stability.md` says.
+   *Shipped 2026-11-30, appended not edited:* `1.0.0` is this release. The surface is
+   `0.13.0`'s, frozen, and each release's tarball carries a release signature (ML-DSA-87 and
+   ECDSA P-384, `docs/provenance.md`).
 
 ## What `1.0` will ask
 
@@ -162,3 +176,7 @@ must do to reach `1.0` is, today, nothing beyond the minors above: no entry is d
 the time of writing (`docs/public-api.txt` carries no `deprecated_since` marker), so there is
 no removal to prepare for. Each `0.x` release after this page adds its row to the table above
 and, if it deprecates an entry, names the replacement here.
+
+*At `1.0.0`, appended not edited:* it asked nothing. No entry carried a `deprecated_since`
+marker, no `0.x` documented-break sentence was used, and a host on `~> 0.13.0` moves by raising
+the pin to `~> 1.0`.

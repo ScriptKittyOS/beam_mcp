@@ -3,10 +3,10 @@ SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# HANDOFF: beam_mcp, release 0.13.0 prepared (the last minor before 1.0.0); publish and tag are the owner's
+# HANDOFF: beam_mcp, release 1.0.0 prepared (the freeze); publish and tag are the owner's
 
 Tag and publish are owner steps: never `mix hex.publish`, never push a tag, never bump the
-version in `mix.exs`. For 0.13.0 the version bump is this release commit, reviewed like any
+version in `mix.exs`. For 1.0.0 the version bump is this release commit, reviewed like any
 other change; publishing and tagging remain the owner's, in the order the runbook below gives.
 
 The slice records (plans, findings, lane reports, signoffs, archived gate runs) live in the
@@ -15,6 +15,13 @@ happened.
 
 ## State
 
+- **`1.0.0` is the freeze.** `docs/public-api.txt` is frozen as it stands (`release_markers!("1.0.0")`
+  wrote nothing), `docs/threat-model.md` is `0.12.0`'s, and the code under `lib/` is `0.13.0`'s:
+  nothing moved, and no `0.x` documented-break sentence is used. The README recommends `~> 1.0`.
+  The wire's ten recorded version lines are re-taken and the two cross-OTP hashes re-pinned, as
+  for every release. The tag's provenance run signs the tarball with the release keys (the `sign`
+  job) and checks the signature as a consumer would (`check-signature`). Publish under
+  `tools/hex-version` (Hex 2.7.0). `beam_mcp_signer` `1.0.0` follows, locked to this release.
 - **The release Hex is 2.7.0 from `1.0.0`** (`tools/hex-version`; 0.11.0 to 0.13.0 were built
   with 2.5.3). Hex 2.6.0 and later prompt for the two-factor code on a docs-only publish, so
   `HEX_OTP` is no longer needed there, and record the building Hex in the metadata, so each Hex
@@ -220,7 +227,7 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 - The `2025-11-25` revision is served on stdio only; over HTTP the conformance row for it is
   0 / 30 by design, and the README says so beside the number.
 
-## The release steps, the runbook (followed for 0.6.0 to 0.12.1; the same for 0.13.0)
+## The release steps, the runbook (followed for 0.6.0 to 0.13.0; the same for 1.0.0)
 
 1. The release PR merged to `main` by rebase (the ruleset requires two green checks); `main`
    is then the release commit.
@@ -236,3 +243,8 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
    yet as a failure, so the push comes last. (A tag and its commit build the same bytes;
    measured.) The GitHub ruleset targets **branches, not tags**, so a tag push is
    unprotected: what is tagged is what was read.
+4. From `1.0.0`, the tag's run also signs. The `sign` job runs in the `release-signing`
+   environment, which only a `v*` tag may use, and signs the tarball's statement with both
+   release keys through GitHub's OIDC token; `check-signature` fetches and verifies it as a
+   consumer would. Both must be green. A red `sign` job is re-run on the same tag; nothing is
+   re-tagged.
