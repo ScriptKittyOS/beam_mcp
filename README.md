@@ -480,6 +480,39 @@ because HTTP is the carrier that stamps every request modern; stdio's dual-era r
 and connection limits (your HTTP server's settings, not this Plug's), and authentication:
 `authorize/1` is where you put it, and it is required precisely so the decision is yours.
 
+**Post-quantum TLS, measured.** TLS is your listener's, through OTP's `ssl`, but this repository
+measures what it gives. `test/beam_mcp/transport/pq_tls_test.exs` serves this Plug from `Bandit`
+over HTTPS and completes real TLS 1.3 handshakes in which client and server each allow only a
+post-quantum key exchange, then answers an MCP request over the connection:
+
+- **X25519MLKEM768**, the hybrid most clients offer, on OTP 28 linked to OpenSSL 3.5 or later,
+  outside FIPS mode. OTP's default groups accept it.
+- **SecP384r1MLKEM1024 and ML-KEM-1024**, the ML-KEM parameter set CNSA 2.0 names, outside FIPS
+  mode and in FIPS mode under OpenSSL FIPS provider 3.5.9 (CMVP #5586). In FIPS mode
+  X25519MLKEM768 is not offered: X25519 is not an approved algorithm.
+
+Each is held from both sides. A server that allows only a classical group refuses the same
+client, and OpenSSL's own `s_client` reports `Negotiated TLS1.3 group:` with the group's name. CI
+runs them on the box leg (aarch64, the image's OpenSSL 3.5) and in the FIPS leg under 3.5.9, and
+those legs fail rather than skip if they do not run. An OTP linked to OpenSSL 3.0 has no ML-KEM
+group. To require post-quantum key exchange, list only those groups in your listener's options:
+
+```elixir
+{Bandit,
+ plug: {BeamMCP.Transport.HTTP, opts},
+ scheme: :https,
+ thousand_island_options: [
+   transport_options: [
+     versions: [:"tlsv1.3"],
+     supported_groups: [:secp384r1mlkem1024, :mlkem1024],
+     certfile: "...", keyfile: "..."
+   ]
+ ]}
+```
+
+Under FIPS provider 3.1.2 (CMVP #4985, no ML-KEM), OTP still lists the ML-KEM groups, and a
+handshake with one exits instead of alerting. Do not configure them there.
+
 ## What it speaks
 
 Newline-delimited JSON-RPC over stdio, **dual-era**: it serves both the current revision and

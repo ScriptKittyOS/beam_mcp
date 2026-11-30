@@ -52,10 +52,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { leg: floor,  otp: "27", elixir: "1.17", os: ubuntu-24.04, version-type: loose }
-          - { leg: pinned, otp: "28", elixir: "1.18", os: ubuntu-24.04, version-type: loose }
-          - { leg: head,   otp: "29", elixir: "1.20", os: ubuntu-24.04, version-type: loose }
-          - { leg: box,    otp: "28.5.0.9", elixir: "1.20.4", os: ubuntu-26.04-arm, version-type: strict }
+          # `pq`: the post-quantum TLS tests this leg must run (test_helper.exs, PQ_TLS_REQUIRED).
+          # The 24.04 legs' OTP links OpenSSL 3.0.13, which has no ML-KEM; the box leg's links the
+          # image's OpenSSL 3.5, so it must complete X25519MLKEM768, SecP384r1MLKEM1024 and
+          # ML-KEM-1024 handshakes and have OpenSSL's own client name each group.
+          - { leg: floor,  otp: "27", elixir: "1.17", os: ubuntu-24.04, version-type: loose, pq: "" }
+          - { leg: pinned, otp: "28", elixir: "1.18", os: ubuntu-24.04, version-type: loose, pq: "" }
+          - { leg: head,   otp: "29", elixir: "1.20", os: ubuntu-24.04, version-type: loose, pq: "" }
+          - { leg: box,    otp: "28.5.0.9", elixir: "1.20.4", os: ubuntu-26.04-arm, version-type: strict, pq: "all" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +95,7 @@ jobs:
       # local thresholds, never enforced -- the draw overlaps the ceiling there (tools/gate.sh).
       # GATE_AUDIT=require: the dependency audit must reach the registry here; an answer from
       # hex's cache is a failure in CI, where a stale pass would be taken for a fresh one.
-      - run: GATE_LEG=${{ matrix.leg }} GATE_BENCH=record GATE_AUDIT=require ./tools/gate.sh
+      - run: PQ_TLS_REQUIRED=${{ matrix.pq }} GATE_LEG=${{ matrix.leg }} GATE_BENCH=record GATE_AUDIT=require ./tools/gate.sh
 
   # The pull-request body, read from the event and held to the same terms as the commit
   # messages (tools/text_terms.sh) -- the one public surface a person writes last, which no

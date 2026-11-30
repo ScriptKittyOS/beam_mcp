@@ -64,9 +64,11 @@ the one site that calls it, over the bytes `encode/2` produces, returning the si
 them and moving no byte. The one implementation here, `BeamMCP.Signer.None`, signs nothing;
 the reference implementation that does, Ed25519 through OTP's `:crypto` with a key the host
 hands in under `opts[:private_key]`, is the separate package `beam_mcp_signer`, which a host
-attaches; it is never a dependency of this one. A
-post-quantum signature (ML-DSA) would be another module behind the same callback and change
-nothing here, since the envelope already names its digest.
+attaches; it is never a dependency of this one. The post-quantum signature is another module
+behind the same callback, as this page said it would be, and changed nothing here: ML-DSA-87
+(FIPS 204, RFC 9964's COSE form) since `beam_mcp_signer` `0.3.0`, with ECDSA P-384 and keys held
+in AWS KMS since `0.4.0`. Transport encryption is the host's listener's; what its TLS gives,
+post-quantum key exchange included, is measured in the README's "Post-quantum TLS, measured".
 
 **It performs no cryptography on a request.** The HTTP transport's `:authorize_body` hook
 hands the host the body exactly as received so the host can verify a signature over it; the

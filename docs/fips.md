@@ -161,3 +161,9 @@ A host under CNSA 2.0 (US National Security Systems) asks for `algorithm: :sha38
 `:sha512`: CNSA 2.0 specifies SHA-384 or SHA-512, and the package's default is `:sha256`,
 which is unchanged. Signatures, their algorithm and where their keys are held belong to the
 signer behind `BeamMCP.Signer`, not to this package.
+
+A host's TLS in FIPS mode under provider 3.5.9 completes TLS 1.3 handshakes whose only key
+exchange is SecP384r1MLKEM1024 or ML-KEM-1024 (CNSA 2.0's ML-KEM parameter set), measured with
+this package's HTTP transport behind `Bandit` (`test/beam_mcp/transport/pq_tls_test.exs`, run by
+the FIPS leg). Under 3.1.2 OTP lists those groups too, and a handshake with one exits: configure
+them only under a provider that serves ML-KEM.

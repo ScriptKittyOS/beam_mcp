@@ -11,6 +11,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added: post-quantum TLS, measured (tests and pages; no public entry)
+
+- `test/beam_mcp/transport/pq_tls_test.exs` serves the HTTP transport from `Bandit` over HTTPS and
+  completes TLS 1.3 handshakes in which both sides allow only one post-quantum key exchange:
+  X25519MLKEM768, SecP384r1MLKEM1024 and ML-KEM-1024. It answers an MCP request over each, has a
+  classical-only server refuse each, and has OpenSSL's `s_client` name the negotiated group. The
+  groups are found by a real handshake, not `ssl:groups/0`, which in FIPS mode under provider
+  3.1.2 lists ML-KEM groups whose handshake then exits. CI's box leg must run all of them; the
+  FIPS leg's 3.5.9 rows must run the two ML-KEM-1024 groups (in FIPS mode X25519MLKEM768 is not
+  offered). The README's "Post-quantum TLS, measured" says what a host configures.
+- `docs/crypto-posture.md` says the post-quantum signature exists (`beam_mcp_signer` `0.3.0`,
+  KMS-held keys in `0.4.0`); `docs/fips.md` gains the FIPS-mode measurement.
+
 ## [0.12.0] - 2026-11-30
 
 ### Documented: running on a platform the provider's certificate does not name, and a No-CUI notice
