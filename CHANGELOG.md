@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-30
+
 The public API (`docs/public-api.txt`) and the stated threat model (`docs/threat-model.md`) are
 unchanged, so `1.0.0` can follow this minor.
 

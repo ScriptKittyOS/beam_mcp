@@ -13,8 +13,8 @@ says **BREAKING**, which the census requires.
 
 ## The rule for `0.x`
 
-Breaks land at the **minor** position and nowhere else. Pin `~> 0.12.0` (the current minor,
-three numbers), not `~> 0.11`: the tighter pin stops at the next minor, which is where the
+Breaks land at the **minor** position and nowhere else. Pin `~> 0.13.0` (the current minor,
+three numbers), not `~> 0.13`: the tighter pin stops at the next minor, which is where the
 next documented break can be, so a routine `mix deps.update` never carries you across one.
 To move a minor: read the release's rows below and their CHANGELOG entries, apply each "how
 to tell" sentence to your host, then raise the pin.
@@ -81,6 +81,14 @@ arrived as strings); a host that compared against `"true"` compares against `tru
 keyword, where it had been advertised and ignored. No public entry moved; `~> 0.10.0` admits
 the patch. Take `beam_mcp_signer` `0.2.1` beside it.
 
+**`0.13.0` breaks nothing a legitimate catalog uses.** One refusal is added: a schema that
+declares a property named `__struct__`, at any depth, is refused when the catalog is validated
+at startup, with the reason, before any atom is made (CHANGELOG, "Changed: a declared property
+named `__struct__` is refused"). How to tell whether you are affected: search your catalog's
+input schemas for a property of that name; a catalog without one changes nothing. No
+public entry, wire byte, exported byte or default moved. Raise the pin to `~> 0.13.0`.
+`beam_mcp_signer` `0.5.0` (requirement `~> 0.7`) resolves beside it.
+
 **`0.12.0` breaks nothing.** No public entry, wire byte, exported byte or default moved; the
 package's code is `0.11.0`'s. Raise the pin to `~> 0.12.0`. `beam_mcp_signer` `0.4.0`
 (requirement `~> 0.7`) resolves beside it.
@@ -127,12 +135,19 @@ Stated here so nobody infers it from a plan's label or a folder's name:
 7. **`0.11.0`**: freeze-readiness and a security floor. Two documented breaks
    (the host contract, the exported bytes), the wire's bytes stable across OTP releases, the
    growth table, and `Bandit` `~> 1.15`.
-8. **`0.12.0`**, this release, the quiet minor: the "full minor release unchanged" for
+8. **`0.12.0`**, the quiet minor: the "full minor release unchanged" for
    `0.11.0`'s surface, measured by `docs/public-api.txt` not moving. Instruments and pages: the
    patched OTP floors of 2026-11-24, the suite in FIPS mode under two validated OpenSSL FIPS
    providers (3.5.9, which approves ML-DSA, and 3.1.2), the weekly advisory watch, and
    `docs/fips.md` on running where a provider's certificate names no platform of yours.
 9. **`1.0.0`**, after `0.12.0` has stood: the surface frozen as `docs/api-stability.md` says.
+   *Superseded 2026-11-30, appended not edited:* `0.12.0` stood, and `0.13.0` came before the
+   freeze with the public API and the stated threat model unchanged, so the stand holds.
+10. **`0.13.0`**, this release: the `__struct__` refusal, an ML-DSA-87 certificate over
+   ML-KEM-1024 measured in TLS 1.3 (in CI, and in FIPS mode under provider 3.5.9), a provisional
+   CycloneDX cryptographic bill of materials, and "Release trust" in `docs/provenance.md`.
+   `docs/public-api.txt` and `docs/threat-model.md` did not move.
+11. **`1.0.0`**, after `0.13.0`: the surface frozen as `docs/api-stability.md` says.
 
 ## What `1.0` will ask
 
