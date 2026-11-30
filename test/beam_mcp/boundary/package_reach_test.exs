@@ -113,6 +113,8 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       binary_part: 3,
       binary_to_integer: 1,
       byte_size: 1,
+      # A quarter of the bytes still wanted, as characters (Stdio.read_chars_upto/2).
+      div: 2,
       element: 2,
       error: 1,
       error: 3,
@@ -123,6 +125,8 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       integer_to_binary: 1,
       integer_to_binary: 2,
       iolist_to_binary: 1,
+      # The OTP release number from `system_info/1`'s charlist (Stdio.otp_release/0).
+      list_to_integer: 1,
       is_map_key: 2,
       length: 1,
       make_ref: 0,
@@ -142,6 +146,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       send: 2,
       spawn: 1,
       system_time: 0,
+      # `system_info(:otp_release)`: the stdio transport chooses how to read standard I/O by OTP
+      # release, because OTP 27's device decodes UTF-8 whatever its mode (Stdio.byte_exact!/0).
+      system_info: 1,
       # The adapter's own exception carried past this package's rescues to be re-raised as itself
       # (Transport.HTTP's adapter/1); a non-local return inside one process, reaching nothing.
       throw: 1,
@@ -214,7 +221,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       send_resp: 3
     ],
     Plug.Exception => [status: 1],
-    IO => [binread: 2, binwrite: 2]
+    # `read/2` and `write/2`: OTP 27's standard I/O is read as characters in unicode mode, whose
+    # UTF-8 is the bytes sent (Stdio.byte_exact!/0); from OTP 28, `binread`/`binwrite` in latin1.
+    IO => [binread: 2, binwrite: 2, read: 2, write: 2]
   }
 
   # The one atom the package makes from a binary: the argument keys a tool declared in its
