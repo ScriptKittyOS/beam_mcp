@@ -10,7 +10,15 @@ gathers what `UPGRADING.md`, the README and `docs/will-not-implement.md` already
 place. The order is firm; the dates are not promised. When this page and one of those
 disagree, those are the record and this page is corrected.
 
-## Now: `0.11.0`, freeze-readiness and a security floor
+## Now: `0.12.0`, the quiet minor
+
+`0.11.0` changed the host contract, so the stand the README's `1.0.0` condition asks for started
+again: `0.12.0` is a minor in which no public entry is added, removed or changed, measured by
+`docs/public-api.txt` not moving. Instruments and pages only: the patched OTP floors, the suite
+in FIPS mode under two validated OpenSSL FIPS providers, the weekly advisory watch, and
+`docs/fips.md` on platforms a provider's certificate does not name.
+
+## Before: `0.11.0`, freeze-readiness and a security floor
 
 So that `1.0.0` freezes this package's own call surface and nothing a shared contract or a
 sibling system may still move: the request's context reaches dispatch under a reserved `:mcp`
@@ -26,16 +34,10 @@ instruments and pages, no public entry added, removed or changed (the suite in F
 on the validated OpenSSL FIPS provider, a CycloneDX SBOM attested to each release tarball, the
 documentation free of em dashes).
 
-## Next: `0.12.0`, the quiet minor
+## Next: `1.0.0`, the freeze
 
-`0.11.0` changed the host contract, so the stand the README's `1.0.0` condition asks for starts
-again: a minor in which no public entry is added, removed or changed, measured by
-`docs/public-api.txt` not moving.
-
-## Then: `1.0.0`, the freeze
-
-`1.0.0` follows once the public API and the stated threat model have each survived a full
-minor release unchanged (the README's condition). From `1.0.0`, `docs/public-api.txt` is
+`1.0.0` follows once `0.12.0` has stood: the public API and the stated threat model have each
+survived a full minor release unchanged (the README's condition). From `1.0.0`, `docs/public-api.txt` is
 frozen as `docs/api-stability.md` describes: an incompatible change ships only in a major
 version, after three minors of deprecation warnings. `UPGRADING.md` says what a `0.x`
 consumer needs to do to reach it.

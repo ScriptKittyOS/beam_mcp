@@ -3,10 +3,10 @@ SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# HANDOFF: beam_mcp, release 0.11.0 prepared (freeze-readiness and a security floor); publish and tag are the owner's
+# HANDOFF: beam_mcp, release 0.12.0 prepared (the quiet minor); publish and tag are the owner's
 
 Tag and publish are owner steps: never `mix hex.publish`, never push a tag, never bump the
-version in `mix.exs`. For 0.11.0 the version bump is this release commit, reviewed like any
+version in `mix.exs`. For 0.12.0 the version bump is this release commit, reviewed like any
 other change; publishing and tagging remain the owner's, in the order the runbook below gives.
 
 The slice records (plans, findings, lane reports, signoffs, archived gate runs) live in the
@@ -15,6 +15,18 @@ happened.
 
 ## State
 
+- **`0.12.0` is the quiet minor**: the "full minor release unchanged" the README's `1.0.0`
+  condition asks of `0.11.0`'s surface. No public entry added, removed, renamed, hidden or
+  changed in arity (`docs/public-api.txt` did not move; `release_markers!("0.12.0")` wrote
+  nothing), no wire, exported or envelope byte beyond the version the results carry (the
+  recording's ten version lines re-taken; the two cross-OTP wire hashes re-pinned, and each new
+  body, with its one `0.12.0` set back to `0.11.0`, hashes to the old pin, measured). The
+  package's code is `0.11.0`'s. Instruments and pages: the patched OTP floors of 2026-11-24
+  (27.3.4.20, 28.5.0.9, 29.1.3), the suite in FIPS mode under two validated OpenSSL FIPS
+  providers (3.5.9, CMVP #5586, which approves ML-DSA; 3.1.2, #4985), with a negative control
+  that can now fail; the weekly advisory watch; `docs/fips.md` on platforms a provider's
+  certificate does not name (FIPS 140-3 Management Manual section 7.9.2); a No-CUI notice. The
+  README recommends `~> 0.12.0`. Publish under `tools/hex-version` (Hex 2.5.3).
 - **`0.11.0` is freeze-readiness and a security floor, with two documented breaks.** The host
   contract: dispatch's third argument carries a reserved `:mcp` key (the request's `_meta`, the
   client's capabilities, the revision it is served under). The exported bytes: resource
@@ -146,10 +158,9 @@ happened.
 
 ## What is next
 
-**`0.12.0`, the quiet minor**, then **`1.0.0`** once it has stood: the README's condition, that
-the public API and the stated threat model have each survived a full minor release unchanged.
-`0.11.0` changed the host contract and the threat model's HTTP/2 row, so the stand starts
-again at `0.12.0`. The freeze is `docs/public-api.txt` as it stands; `docs/api-stability.md`'s
+**`1.0.0`**, once `0.12.0` has stood: the README's condition, that the public API and the
+stated threat model have each survived a full minor release unchanged. `0.11.0` changed the
+host contract and the threat model's HTTP/2 row, so `0.12.0` is that minor. The freeze is `docs/public-api.txt` as it stands; `docs/api-stability.md`'s
 1.x rules take effect. After it, as additions at the minor: the federation seam (held on
 another board's answer), effective connectivity, the Tasks extension. A compiler-tracer census
 (module-body code run at compile time) is scheduled with its lift measured. Sign-aware
@@ -192,7 +203,7 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 - The `2025-11-25` revision is served on stdio only; over HTTP the conformance row for it is
   0 / 30 by design, and the README says so beside the number.
 
-## The release steps, the runbook (followed for 0.6.0 to 0.10.1; the same for 0.11.0)
+## The release steps, the runbook (followed for 0.6.0 to 0.11.0; the same for 0.12.0)
 
 1. The release PR merged to `main` by rebase (the ruleset requires two green checks); `main`
    is then the release commit.

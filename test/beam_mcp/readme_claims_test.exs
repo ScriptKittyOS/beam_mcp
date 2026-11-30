@@ -137,7 +137,7 @@ defmodule BeamMCP.ReadmeClaimsTest do
 
   describe "the dependency requirement the README hands a consumer" do
     test "it does not span the wire break this release documents" do
-      requirement = "~> 0.11.0"
+      requirement = "~> 0.12.0"
       claims("{:beam_mcp, \"#{requirement}\"}")
 
       version = Mix.Project.config()[:version]
@@ -150,6 +150,10 @@ defmodule BeamMCP.ReadmeClaimsTest do
                "matched its third argument exactly, or a verifier that pins schema_version 3, " <>
                "carried across them by a routine deps.update would fail, or read the new bytes " <>
                "as malformed, which is what the minor bump was chosen to prevent."
+
+      refute Version.match?("0.11.0", requirement),
+             "0.11.0 is one minor back; 0.12.0 was a quiet minor that moved no public entry, so " <>
+               "a host on ~> 0.11.0 moves by raising the pin alone."
 
       refute Version.match?("0.9.0", requirement),
              "0.9.0 is two minors back; 0.10.0 was a quiet minor that moved no public entry."

@@ -102,7 +102,7 @@ defmodule BeamMCP.WireBytesTest do
 
   test "tools/list with a 40-property schema is the same bytes on every OTP release" do
     assert sha256(post("tools/list", %{}, [])) ==
-             "333969afe44262bbb34fa086165b38ace6ae52eb41bcce8e9dd351322bcf82d0"
+             "ad383688645059540e8e17b8726721f74e6eaa7d7e20de3feed80de8736318c1"
   end
 
   test "a tools/call whose result has 40 keys is the same bytes on every OTP release" do
@@ -110,7 +110,7 @@ defmodule BeamMCP.WireBytesTest do
     conn = post("tools/call", %{"name" => "wide", "arguments" => args}, [{"mcp-name", "wide"}])
 
     assert sha256(conn) ==
-             "f2708ed1ef6970b2feef29b50bcc7b036d4b2edcae6fa6e56c5862ab9f9eeb75"
+             "36561b6376e92e74a4006be21fef62f62899ba5a0c2571d6da9c9d7546da6d9b"
   end
 
   # A refusal is bytes on the wire too: which property it names, and in which order it lists
