@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-30
+
 Fixes from a security pass over `1.0.0` (four independent review lanes over
 `docs/security-review.md`'s checklist; each finding reproduced before it was fixed). No public
 entry moves.

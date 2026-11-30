@@ -3,10 +3,10 @@ SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# HANDOFF: beam_mcp, release 1.0.0 prepared (the freeze); publish and tag are the owner's
+# HANDOFF: beam_mcp, release 1.0.1 prepared (a security patch); publish and tag are the owner's
 
 Tag and publish are owner steps: never `mix hex.publish`, never push a tag, never bump the
-version in `mix.exs`. For 1.0.0 the version bump is this release commit, reviewed like any
+version in `mix.exs`. For 1.0.1 the version bump is this release commit, reviewed like any
 other change; publishing and tagging remain the owner's, in the order the runbook below gives.
 
 The slice records (plans, findings, lane reports, signoffs, archived gate runs) live in the
@@ -15,6 +15,14 @@ happened.
 
 ## State
 
+- **`1.0.1` is a security patch**, from a pass of four independent review lanes over `1.0.0`
+  against `docs/security-review.md`'s checklist. Refusal size is bounded (it was a memory
+  exhaustion), stdio is byte-exact on a real pipe (on OTP 27 by reading characters), the HTTP/2
+  body is one binary and its watchdog monitors its stream, a struct in a host's result is
+  encoded by rule, and the observed collector's two faults are fixed. No public entry moved.
+  Two advisory drafts wait in the internal tree for after the publish. The tag's `sign` job
+  waits for a reviewer's approval. The wire's version lines are re-taken and the hashes
+  re-pinned.
 - **`1.0.0` is the freeze.** `docs/public-api.txt` is frozen as it stands (`release_markers!("1.0.0")`
   wrote nothing), `docs/threat-model.md` is `0.12.0`'s, and the code under `lib/` is `0.13.0`'s:
   nothing moved, and no `0.x` documented-break sentence is used. The README recommends `~> 1.0`.
@@ -227,7 +235,7 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 - The `2025-11-25` revision is served on stdio only; over HTTP the conformance row for it is
   0 / 30 by design, and the README says so beside the number.
 
-## The release steps, the runbook (followed for 0.6.0 to 0.13.0; the same for 1.0.0)
+## The release steps, the runbook (followed for 0.6.0 to 1.0.0; the same for 1.0.1)
 
 1. The release PR merged to `main` by rebase (the ruleset requires two green checks); `main`
    is then the release commit.
