@@ -55,6 +55,14 @@ release verifies when it was published with the same script; `gh attestation ver
 beam_mcp-<version>.tar --repo ScriptKittyOS/beam_mcp` checks it. `0.5.0` and earlier carry no
 attestation ([`docs/provenance.md`](docs/provenance.md)).
 
+**From `1.0.0`, each tarball also carries a release signature** made with the project's own
+keys: ML-DSA-87 (FIPS 204) and ECDSA P-384 (FIPS 186-5), held in AWS KMS. It is a post-quantum
+check that doesn't depend on hex.pm's registry key or on Sigstore.
+`tools/release_signature.exs verify beam_mcp-<version>.tar signature.json --package beam_mcp
+--version <version>` checks it under the public keys in `release-keys/`
+([`docs/provenance.md`](docs/provenance.md), "The release signature"). Every release is preceded
+by a security pass over the checklist in [`docs/security-review.md`](docs/security-review.md).
+
 ## Two contracts
 
 Injection without a specification is a claim with nothing behind it, so both are declared.
