@@ -96,7 +96,9 @@ library. Entries that cannot arise here are listed at the end with the reason.
 
 **Not applicable here**, and why: CWE-79 (cross-site scripting) and CWE-89 (SQL injection),
 because the package renders no HTML and runs no query; CWE-22 (path traversal), because it
-reads no file named by input (a resource is read by the host's callback); CWE-787 and CWE-125
+reads no file named by input (a resource is read by the host's callback, which is handed the
+uri undecoded; a `{var}` of a template matches no separator and no dot segment, raw or
+percent-encoded, and under `{+var}` both are the callback's to refuse); CWE-787 and CWE-125
 (out-of-bounds write and read), because it is written in Elixir with no native code;
 CWE-287 and CWE-862 (authentication and authorization), because both are the host's, through
 its `authorize/1` and `authorize_body/2` hooks, and the package says so rather than offering a
