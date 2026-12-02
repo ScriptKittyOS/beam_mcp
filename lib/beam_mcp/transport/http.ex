@@ -1004,6 +1004,11 @@ if Code.ensure_loaded?(Plug) do
           {:refused, conn, 400,
            error(nil, -32_600, "Request body repeats a key: duplicate key #{inspect(key)}")}
 
+        # Valid JSON, refused by a bound: -32600 naming it, as the two above, not a parse error.
+        {:error, {:number_too_long, max}} ->
+          {:refused, conn, 400,
+           error(nil, -32_600, "Request body carries a number longer than #{max} characters")}
+
         {:error, _} ->
           {:refused, conn, 400, error(nil, -32_700, "Parse error: body is not valid JSON")}
       end
