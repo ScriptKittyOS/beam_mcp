@@ -666,7 +666,13 @@ the canonical bytes, byte-identical to the file export (the tool carries them ve
 `bytes` with their hash beside, keyed by the algorithm's name, `sha256` unless the host's
 `algorithm:` says otherwise), and nothing else. The host's `read_resource/1` and
 dispatch delegate to `read/2` and `call/2` with the builder's options, the collector's name
-and the consumer's window. Read-only by construction and by test: the package's state is
+and the consumer's window. **A read builds its graph every time, and a declared build reads
+every beam in its scope**: 119 ms for this package's 61 modules, 1.2 s for a 629-module scope,
+and 64 reads of that scope at once took 16 s and 3.8 GiB at their peak (measured; the threat
+model has the table). So put the surface behind an `authorize/1` that admits only clients
+allowed to see your call graph, and build the declared graph once at start and serve what you
+kept: the moduledoc has the recipe, and a test holds its bytes to what `read/2` answers.
+Read-only by construction and by test: the package's state is
 compared term for term before and after a call (the tool's own call is a dispatch, which a
 running collector records like any other; the moduledoc says so). Nothing else on the wire
 moves when a host adds them: a recording of the five advertising methods, on the core (what

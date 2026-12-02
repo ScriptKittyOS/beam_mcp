@@ -50,6 +50,28 @@ All notable changes to this project are documented here. The format follows
   than 1,024 digits after the point, decoded until now, is refused.
   `BeamMCP.JSON.decode/1` returns `{:error, {:number_too_long, 1024}}` for it; that reason is
   among the unspecified ones in this release.
+- **A connectome read whose client went away left an `:xref` server behind, for the life of
+  the VM** (measured on `1.0.1`; the code is the same from `0.4.0`, by reading it).
+  `BeamMCP.Connectome.Declared.build/1`
+  stopped its `:xref` server in an `after`, and an `after` does not run in a process that is
+  killed, which is what happens to a request process when its client closes the connection
+  mid-request. Each such read left a server holding the scope's call graph: 300 aborted
+  HTTP/2 reads of `connectome://declared` left 299 servers and 330 MiB (measured on `1.0.1`
+  through a Bandit listener). The server is now started by a keeper process that watches the
+  caller and kills the server if the caller dies first. The same 300 reads leave no server
+  and the memory where it was. The caller is linked to neither process: a caller that traps
+  exits gets no message, and a server that dies ends the build as an exit in its caller, as
+  before. The reach census lists the three functions this needs (`spawn_monitor/1`,
+  `demonitor/2`, `exit/2`), and a new census holds every place the package starts a process
+  to a list that says what ends it.
+- **Nothing said what a connectome read costs.** `BeamMCP.Connectome.Surface.read/2` and
+  `call/2` build the graph on every call, and a declared build reads every beam in its scope:
+  1.2 s for one read of a 629-module scope, and 16 s and 3.8 GiB at their peak for 64 at once
+  (measured). The moduledoc, the README and a new threat-model row now state the cost with
+  its table, say the surface belongs behind `authorize/1`, and show building the declared
+  graph once at start and serving what was kept; a test holds that recipe to the bytes
+  `read/2` answers. Nothing in the package bounds or reuses a build yet: a cache is not in
+  this release.
 - **Decoding a body at the cap could need a 93 MiB heap, and the README said a request cost
   its size.** The README and the threat model said each in-flight request at the cap costs
   about 1.05 MiB and that the nesting bound keeps it there. That figure is what a body costs
