@@ -83,10 +83,20 @@ its fingerprint is:
 ```
 
 ```sh
+f=24FE4F05E3E8EC261462A0C782A67035D6287F15
+export GNUPGHOME="$(mktemp -d)"                                # a keyring of its own, not yours
 curl -fsSL https://github.com/HackTuah.gpg | gpg --import
-gpg --fingerprint 24FE4F05E3E8EC261462A0C782A67035D6287F15   # compare with the line above
-git fetch --tags origin && git tag -v "v${v}"                  # "Good signature" or it did not verify
+git fetch --tags origin
+git verify-tag --raw "v${v}" 2>&1 | grep -q "^\[GNUPG:\] VALIDSIG .* ${f}\$" \
+  && echo "v${v}: signed by the key above" || echo "v${v}: NOT VERIFIED"
 ```
+
+The last command is the check: it passes only when the tag carries a valid signature whose
+primary key has the fingerprint above (the last field of GnuPG's `VALIDSIG` line). The account
+may publish other keys, and your own keyring holds others; `git tag -v` says "Good signature"
+for any key it knows, so it is not the check, and until 1.0.2 this page asked the reader to
+compare the fingerprint by eye. The keyring made here is a temporary directory: `unset
+GNUPGHOME` afterwards.
 
 A tag signature says the maintainer named that commit as the release; the attestation above
 says which bytes CI built from it; the two together connect the source you can read to the
@@ -253,8 +263,13 @@ own keys, independent of GitHub and Sigstore. That second check is the one this 
 
 `verify` holds the document's statement to the tarball's own two digests and checks the
 signatures before it reads anything inside the tarball; then the tarball's metadata must name
-the release the signature names. `--package` and `--version` make it refuse any other release,
-so a genuine older release served in a newer one's place does not pass: always give them. It requires both algorithms unless told otherwise. A reader who relies
+the release the signature names, and that release must be the one named by `--package` and
+`--version`. Both are required: the same keys have signed every release of both packages, and
+without them a genuine older release, or the other package, served in this one's place would
+verify (they were optional until 1.0.2, and it did). The answer is the exit status: 0 with one
+line beginning `verified:`, or 1 with one line beginning `NOT VERIFIED:`. A script, or an agent
+reading a terminal, checks the status and not the text. It requires both algorithms unless
+told otherwise. A reader who relies
 on one names only that one, with `--require mldsa87` or `--require ecdsa_p384_sha384`. There is
 no any-of, because a reader who would accept "either" loses the moment someone strips the
 signature they rely on. The tool is `beam_mcp_signer` `0.5.0` from hex.pm, installed through
@@ -269,12 +284,27 @@ openssl pkeyutl -verify -pubin -inkey release-keys/mldsa87-0b9dc2c7615418b6.pem 
   -rawin -in statement.txt -sigfile mldsa87.sig
 ```
 
-Compare `statement.txt` with what `tools/release_signature.exs statement <tarball>` prints, or
-check its two checksums yourself, before relying on it.
+That checks the signature over `statement.txt`, and says nothing yet about the tarball. Hold
+the two together before relying on it:
+
+```sh
+elixir tools/release_signature.exs statement "beam_mcp-${v}.tar" --against statement.txt
+```
+
+It exits 0 only when `statement.txt` names the tarball's SHA-256 and SHA-512 and the tarball's
+own metadata names the same package and version; the digests are compared before anything
+inside the tarball is read. `sha256sum` and `sha512sum` against the statement's last two lines
+are the same check without this tool. Read the package and the version off the statement's
+second and third lines yourself: the signature covers them, and nothing here knows which
+release you meant to fetch.
 
 A KMS key is not rotated in place. A new key gets a new file in `release-keys/`, a new
 fingerprint, and a line in the CHANGELOG. A key that signed a release stays in the directory,
-so its releases still verify.
+so its releases still verify. That holds for a key retired in good order. `verify` accepts any
+key in `release-keys/` that a document names, so a key believed compromised does not stay: its
+file is deleted in a commit that says why, the releases it signed that are still supported
+are signed again under the new key, and a security advisory names the commit. A checkout from
+before that commit still accepts the old key, which is why the advisory names it.
 
 ## Releases before this page
 

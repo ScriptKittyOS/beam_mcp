@@ -88,6 +88,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # No step of this job pushes or fetches again: the token is not left in .git/config
+          # for the scripts this job runs from the tree.
+          persist-credentials: false
       # The pinned pair, a copy of .tool-versions' line (setup-beam does not resolve that file's
       # spelling -- CONVENTIONS). Every action is pinned by commit with its version beside it
       # (test/beam_mcp/governance_test.exs holds that for every workflow); the attestation
@@ -108,7 +111,17 @@ jobs:
           INPUT_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
-          hex=$(git show "${INPUT_REF:-${GITHUB_SHA}}:tools/hex-version" | tr -d '[:space:]')
+          # The ref is an input a person types: held here to this run's commit or an existing
+          # release tag before anything is read from it, and what is read is held to a version
+          # before mix is given it. The build step holds the ref again and decides what the run
+          # claims.
+          ref="${INPUT_REF:-${GITHUB_SHA}}"
+          if [ "${ref}" != "${GITHUB_SHA}" ]; then
+            [[ "${ref}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "ref must be a release tag (v...) or empty"; exit 1; }
+            git rev-parse --verify --quiet "refs/tags/${ref}" >/dev/null || { echo "no tag ${ref}"; exit 1; }
+          fi
+          hex=$(git show "${ref}:tools/hex-version" | tr -d '[:space:]')
+          [[ "${hex}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tools/hex-version of ${ref} does not hold a version"; exit 1; }
           mix local.hex "${hex}" --force
           echo "RELEASE_HEX=${hex}" >> "$GITHUB_ENV"
       - name: the tarball, built the canonical way, its version and its sha256 (hex.pm's package checksum)
@@ -125,6 +138,8 @@ jobs:
           esac
           version=$(git show "${ref}:mix.exs" | sed -nE 's/^  @version "([^"]+)"$/\1/p' | head -1)
           [ -n "$version" ] || { echo "no @version in ${ref}'s mix.exs"; exit 1; }
+          # The version names files and reaches later scripts: held to a version's characters.
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "@version in ${ref}'s mix.exs is not a version"; exit 1; }
           tools/release_tarball.sh "${ref}" "beam_mcp-${version}.tar" | tee build.out
           sha=$(sha256sum "beam_mcp-${version}.tar" | cut -d' ' -f1)
           echo "version=${version}" >> "$GITHUB_OUTPUT"
@@ -140,7 +155,8 @@ jobs:
       - name: the SBOM, generated outside mix.exs from the same tree (tools/sbom.sh)
         env:
           INPUT_REF: ${{ inputs.ref }}
-        run: tools/sbom.sh "${INPUT_REF:-${GITHUB_SHA}}" "beam_mcp-${{ steps.build.outputs.version }}.cdx.json"
+          VERSION: ${{ steps.build.outputs.version }}
+        run: tools/sbom.sh "${INPUT_REF:-${GITHUB_SHA}}" "beam_mcp-${VERSION}.cdx.json"
       # Pinned by commit (v4.2.2, 2026-08-04): the SBOM attestation's subject is the same
       # tarball digest; the predicate is the CycloneDX document itself.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -150,18 +166,21 @@ jobs:
       - name: verify the SBOM attestation against the tarball this run built
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
         run: |
           set -euo pipefail
-          gh attestation verify "beam_mcp-${{ steps.build.outputs.version }}.tar" --repo "${GITHUB_REPOSITORY}" \
+          gh attestation verify "beam_mcp-${VERSION}.tar" --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml" \
             --predicate-type https://cyclonedx.org/bom
       # docs/provenance.md tells a consumer to fetch the SBOM this way; this step is that
       # command, run, and its result compared with the file this run generated.
       - name: the SBOM a consumer downloads is the document this run generated
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
         run: |
           set -euo pipefail
-          v="${{ steps.build.outputs.version }}"
+          v="${VERSION}"
           mkdir -p fetched && cd fetched
           gh attestation download "../beam_mcp-${v}.tar" --repo "${GITHUB_REPOSITORY}" --predicate-type https://cyclonedx.org/bom
           jq -S . "../beam_mcp-${v}.cdx.json" > generated.json
@@ -175,17 +194,21 @@ jobs:
       - name: verify the attestation against the tarball this run built
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
         run: |
           set -euo pipefail
           gh --version
-          gh attestation verify "beam_mcp-${{ steps.build.outputs.version }}.tar" --repo "${GITHUB_REPOSITORY}"
+          gh attestation verify "beam_mcp-${VERSION}.tar" --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml"
       - name: verify the attestation against the bytes hex.pm serves for this version
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
+          BUILT_SHA256: ${{ steps.build.outputs.sha256 }}
           CLAIMED: ${{ steps.build.outputs.claimed }}
         run: |
           set -uo pipefail
-          v="${{ steps.build.outputs.version }}"
+          v="${VERSION}"
           code=$(curl -sSL -o "published-${v}.tar" -w '%{http_code}' "https://repo.hex.pm/tarballs/beam_mcp-${v}.tar") || code="000"
           if [ "${code}" != "200" ]; then
             if [ "${CLAIMED}" = "true" ]; then
@@ -196,8 +219,8 @@ jobs:
             exit 0
           fi
           pub=$(sha256sum "published-${v}.tar" | cut -d' ' -f1)
-          echo "published sha256 ${pub}; built ${{ steps.build.outputs.sha256 }}"
-          if [ "${pub}" != "${{ steps.build.outputs.sha256 }}" ]; then
+          echo "published sha256 ${pub}; built ${BUILT_SHA256}"
+          if [ "${pub}" != "${BUILT_SHA256}" ]; then
             if [ "${CLAIMED}" = "true" ]; then
               echo "FAIL: the published tarball is not the bytes this release's tree builds canonically -- it was not published with tools/release_tarball.sh, and this attestation does not describe what hex.pm serves"
               exit 1
@@ -207,7 +230,8 @@ jobs:
             echo "NOT MEASURED: hex.pm serves ${v} but not this commit's bytes; a run on a branch head attests nobody's release, and the binding is measured on the tag's run"
             exit 0
           fi
-          gh attestation verify "published-${v}.tar" --repo "${GITHUB_REPOSITORY}"
+          gh attestation verify "published-${v}.tar" --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tarball-${{ steps.build.outputs.version }}
@@ -259,7 +283,9 @@ jobs:
         with:
           name: tarball-${{ needs.attest.outputs.version }}
       - name: the tarball is the one the attest job built and held to hex.pm's bytes
-        run: echo "${{ needs.attest.outputs.sha256 }}  ${TARBALL}" | sha256sum -c -
+        env:
+          SHA256: ${{ needs.attest.outputs.sha256 }}
+        run: echo "${SHA256}  ${TARBALL}" | sha256sum -c -
       # The credentials exist in this step only: the OIDC token is exchanged for a 15-minute
       # session of the signing role, and the signer runs inside the same step. The role's ARN is
       # an environment secret so the account stays out of this file and the run's log.

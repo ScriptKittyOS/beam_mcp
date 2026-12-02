@@ -35,10 +35,14 @@ release, and several of its fixes refuse what `1.0.1` served. Each row has its e
 | a host whose catalog has a tool name that is not an atom, or two tools with one name | `BeamMCP.Server.new/1` and both transports refuse it at startup | fix the catalog: it raised at the first `tools/list`, or enforced the wrong schema |
 | a host that reads its log for faults | a fault is one line, at most 4,096 bytes, with the message quoted and escaped and no values from an exit | read the `[:beam_mcp, :dispatch, :exception]` telemetry event for the reason as raised |
 | a host that gates on `opts[:mcp].client_capabilities` over stdio | a request carrying `_meta` gets the capabilities it carries, or `nil`, never an earlier `initialize`'s | treat `nil` as none declared |
+| a client that changes a `nextCursor` before handing it back (adds padding, decodes and encodes it again) | `-32602`, as for any cursor the server cannot read | hand back the string as it was given; a cursor is opaque |
 | a client that sends a number longer than 1,024 characters | `-32600` on both transports | none expected: no MCP field needs one |
 | a client that reads the text of a `tools/call` refusal | `unknown properties: a.x, a.y` now reads `unknown properties in a: x, y` | read the structured fields, not the text |
 | a host that locks `jason` at `1.4.0` | the requirement is `~> 1.4 and >= 1.4.1` | `mix deps.update jason` |
 | a stdio client that uses `Content-Length` framing and sends a frame the reader cannot place | the reading ends, where `1.0.1` read on into the frame's bytes | send well-formed frames, or lines |
+| a script that runs `tools/release_signature.exs verify` without `--package` and `--version` | exit 2: both are required | pass both, as `docs/provenance.md` shows; check the exit status, not the text |
+| anyone who ran `tools/release_signature.exs statement <tarball>` | exit 2: it needs `--against STATEMENT.txt` | pass the statement whose signatures you checked |
+| a clone that ran `tools/install-hooks.sh` before `1.0.2` | `core.hooksPath` still points at the tracked `tools/hooks/`, where a checked-out branch's hook runs | run the installer again: it unsets that and copies the two hooks into `.git/hooks` |
 
 ## The rule for `0.x` (to `0.13.0`)
 

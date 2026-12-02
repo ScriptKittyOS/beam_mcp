@@ -60,6 +60,71 @@ defmodule BeamMCP.CursorTest do
       assert {:error, :malformed} = Cursor.decode(:resources, "")
       assert {:error, :malformed} = Cursor.decode(:resources, 42)
     end
+
+    # "The same position is the same bytes" has to hold for what is read as well as for what
+    # is written, or a hop that compares cursors as strings and this server disagree on whether
+    # two requests ask for the same page. Until 1.0.2 each of these was read as the position
+    # after "x".
+    test "a position has one spelling: every other way to write it is malformed" do
+      canonical = Cursor.encode(:resources, "x")
+      assert {:ok, "x"} = Cursor.decode(:resources, canonical)
+      b64 = &Base.url_encode64(&1, padding: false)
+      {:ok, json} = Base.url_decode64(canonical, padding: false)
+
+      others = %{
+        "padded Base64" => Base.url_encode64(json),
+        "a member the codec does not write" =>
+          b64.(Jason.encode!(%{"v" => 1, "k" => "resources", "a" => "x", "z" => 0})),
+        "space inside the JSON" => b64.(~s({"a": "x", "k": "resources", "v": 1})),
+        "the members in another order" => b64.(~s({"v":1,"k":"resources","a":"x"})),
+        "the key written as an escape" => b64.(~s({"a":"\\u0078","k":"resources","v":1})),
+        "the version written as 1.0" => b64.(~s({"a":"x","k":"resources","v":1.0})),
+        "a line end after the JSON" => b64.(json <> "\n"),
+        "unused bits set in the last Base64 character" => other_last_character(canonical)
+      }
+
+      assert Enum.all?(others, fn {_what, cursor} -> cursor != canonical end)
+
+      read =
+        for {what, cursor} <- others, Cursor.decode(:resources, cursor) != {:error, :malformed} do
+          what
+        end
+
+      assert read == []
+    end
+
+    property "decode admits exactly the bytes encode writes" do
+      check all(
+              key <- StreamData.string(:printable, max_length: 24),
+              padded <- StreamData.boolean(),
+              gap <- StreamData.member_of(["", " ", "\n"]),
+              extra <- StreamData.member_of(["", ~s(,"z":0)]),
+              version <- StreamData.member_of(["1", "1.0", "1e0"])
+            ) do
+        text = ~s({"a":#{gap}#{Jason.encode!(key)},"k":"resources","v":#{version}#{extra}})
+        cursor = Base.url_encode64(text, padding: padded)
+
+        if cursor == Cursor.encode(:resources, key) do
+          assert {:ok, ^key} = Cursor.decode(:resources, cursor)
+        else
+          assert {:error, :malformed} = Cursor.decode(:resources, cursor)
+        end
+      end
+    end
+  end
+
+  # The same bytes, their last character changed to one that differs only in bits a decoder
+  # drops (when the length leaves such bits); otherwise the cursor with one "=" too many.
+  defp other_last_character(cursor) do
+    alphabet = ~c"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    {head, <<last>>} = String.split_at(cursor, -1)
+    index = Enum.find_index(alphabet, &(&1 == last))
+
+    case rem(byte_size(cursor), 4) do
+      2 -> head <> <<Enum.at(alphabet, Bitwise.bxor(index, 1))>>
+      3 -> head <> <<Enum.at(alphabet, Bitwise.bxor(index, 1))>>
+      _ -> cursor <> "="
+    end
   end
 
   describe "page/5" do

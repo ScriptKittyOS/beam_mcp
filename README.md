@@ -531,7 +531,10 @@ specification lets a client send either header as `=?base64?…?=` and requires 
 intermediaries that need to inspect these values" to decode. This package decodes before it
 compares and before it calls your hooks. It cannot do that for a gateway, a WAF or a proxy
 standing in front: one that allows or denies a tool by the raw header string reads
-`=?base64?d2lwZQ==?=` for the tool this server runs as `wipe`.
+`=?base64?d2lwZQ==?=` for the tool this server runs as `wipe`. The same holds for an integer
+parameter: the specification has servers compare the header and the body as numbers, so
+`Mcp-Param-MaxRows: 42.0` and `42.000` are served as the body's `42`, and a hop that compares
+the literal string reads three values where this server reads one.
 
 `Mcp-Param-{Name}` is enforced because `tool_definition/1` passes a schema's `x-mcp-header`
 annotation through to `tools/list` verbatim. Advertising that a header is authoritative and then

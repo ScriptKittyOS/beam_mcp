@@ -504,7 +504,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       end
     end
 
-    test "pattern reads ECMA-262's classes and anchors: no match before a trailing newline, ASCII digits only" do
+    test "pattern reads \\d, \\w and $ as ECMA-262 does: no match before a trailing newline, ASCII digits only" do
       only = fn pattern -> %{"properties" => %{"a" => %{"pattern" => pattern}}} end
 
       assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "abc\n"}, only.("^[a-z]+$"))
@@ -522,6 +522,46 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
 
       assert :ok = BeamMCP.Schema.validate(%{"a" => "abc"}, only.("^[a-z]+$"))
       assert :ok = BeamMCP.Schema.validate(%{"a" => "é"}, only.("^.$"))
+    end
+
+    # The moduledoc called these classes ECMA-262's until 1.0.2. They are PCRE's, and in two
+    # places a pattern admits what a client's own validator refuses. Pinned so the page and
+    # the code cannot part again; measured the same on OTP 27 and 28.
+    test "where pattern is not ECMA-262: \\s is ASCII's six, and . stops only at a line feed" do
+      only = fn pattern -> %{"properties" => %{"a" => %{"pattern" => pattern}}} end
+      v = &BeamMCP.Schema.validate(%{"a" => &1}, only.(&2))
+
+      for space <- ["\t", "\n", "\v", "\f", "\r", " "] do
+        assert :ok = v.(space, "^\\s$")
+        assert {:error, _} = v.("a" <> space <> "b", "^\\S+$")
+      end
+
+      # White space to ECMA-262, not to this reader: an allowlist of "no white space" admits them.
+      for space <- [
+            "\u00A0",
+            "\u1680",
+            "\u2000",
+            "\u200A",
+            "\u2028",
+            "\u2029",
+            "\u202F",
+            "\u205F",
+            "\u3000",
+            "\uFEFF"
+          ] do
+        assert {:error, _} = v.(space, "^\\s$")
+        assert :ok = v.("a" <> space <> "b", "^\\S+$")
+        # The allowlist the moduledoc tells a host to write refuses each.
+        assert {:error, _} = v.("a" <> space <> "b", "^[A-Za-z0-9_.-]+$")
+      end
+
+      # ECMA-262's `.` stops at all four line terminators; this one at the line feed.
+      assert {:error, _} = v.("a\nb", "^a.b$")
+
+      for terminator <- ["\r", "\u2028", "\u2029"] do
+        assert :ok = v.("a" <> terminator <> "b", "^a.b$")
+        assert {:error, _} = v.("a" <> terminator <> "b", "^[A-Za-z0-9_.-]+$")
+      end
     end
 
     test "lengths count code points, not bytes; every count bound refuses on its side only" do

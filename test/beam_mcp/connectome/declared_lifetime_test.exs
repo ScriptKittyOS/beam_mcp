@@ -107,20 +107,48 @@ defmodule BeamMCP.Connectome.DeclaredLifetimeTest do
     before = xref_servers()
     parent = self()
 
-    {pid, ref} =
-      spawn_monitor(fn ->
-        send(parent, {:outcome, catch_exit(Declared.build(server: "fx", apps: [:beam_mcp]))})
+    # The build takes tens of milliseconds (45 ms measured for this application), and the kill
+    # has to land inside it. The server is killed in the same look that finds it; an attempt
+    # whose build finished first proves nothing either way and is made again. (This test once
+    # looked twice, and failed in a full run when the build ended between the two looks.)
+    attempt = fn ->
+      {pid, ref} =
+        spawn_monitor(fn ->
+          outcome =
+            try do
+              {:returned, Declared.build(server: "fx", apps: [:beam_mcp])}
+            catch
+              :exit, reason -> {:exit, reason}
+            end
+
+          send(parent, {:outcome, self(), outcome})
+        end)
+
+      eventually(fn ->
+        case xref_servers() -- before do
+          [server | _] -> Process.exit(server, :kill)
+          [] -> not Process.alive?(pid)
+        end
       end)
 
-    assert eventually(fn -> xref_servers() -- before != [] end), "the build never started"
-    [server] = xref_servers() -- before
-    Process.exit(server, :kill)
+      # Whichever way it went, the caller reached its next line and ended on its own: it is
+      # not taken down by a link.
+      assert_receive {:outcome, ^pid, outcome}, 30_000
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+      outcome
+    end
 
-    # The caller sees an ordinary exit from its own call, which a transport answers as a
-    # fault; it is not taken down by a link, and it goes on to its next line.
-    assert_receive {:outcome, {reason, _call}}, 30_000
+    exit_reason =
+      Enum.find_value(1..50, fn _ ->
+        case attempt.() do
+          {:exit, reason} -> reason
+          {:returned, {:ok, _graph}} -> nil
+        end
+      end)
+
+    # The caller sees an ordinary exit from its own call, which a transport answers as a fault.
+    assert {reason, _call} = exit_reason, "no kill landed inside a build in 50 attempts"
     assert reason in [:killed, :noproc]
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
     settled(before)
   end
 end

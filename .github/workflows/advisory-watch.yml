@@ -11,10 +11,14 @@
 # Two readers, because neither sees everything:
 #   - tools/audit.sh: `mix hex.audit`, retired packages and OSV's advisories (the EEF CNA's
 #     among them, which a package's repository may never publish);
-#   - tools/advisory_watch.exs: each locked package's own GitHub repository's published
-#     advisories, held to the locked version, each finding saying whether OSV has it yet.
-#     Bandit's GHSA-j9wq-h5xx-5qx5 and GHSA-fmr8-qrvr-4ww5 were in its repository and not in
-#     OSV for 1.13.1 on 2026-11-29: the audit alone passed a lock both cover.
+#   - tools/advisory_watch.exs: every GitHub repository a locked package links, and GitHub's
+#     advisory database asked by package name and version, each held to the locked version,
+#     each finding saying where it was found and whether OSV has it yet. Bandit's
+#     GHSA-j9wq-h5xx-5qx5 and GHSA-fmr8-qrvr-4ww5 were in its repository and not in OSV for
+#     1.13.1 on 2026-11-29: the audit alone passed a lock both cover. Both sources, because
+#     neither holds the other: on 2026-12-02 the database held 7 of Bandit's advisories and
+#     its repository 28, and the database is the one that still answers for a package whose
+#     links name no repository.
 #
 # NOT A REQUIRED CHECK, BY DESIGN, as the flake hunt: it runs on a schedule and by hand, never
 # on a push or a pull request (the gate's own audit covers those). A finding is a failed
@@ -49,7 +53,7 @@ jobs:
         id: audit
         continue-on-error: true
         run: bash tools/audit.sh
-      - name: each dependency's repository advisories
+      - name: each dependency's advisories, at its repositories and in GitHub's database
         id: repos
         continue-on-error: true
         env:
