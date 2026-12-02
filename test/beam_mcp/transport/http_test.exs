@@ -739,9 +739,11 @@ defmodule BeamMCP.Transport.HTTPTest do
   end
 
   describe "every header read validates every value, not the first" do
-    # One test per header the module reads. The set is derived, not listed: `header_values/2`
-    # is the only `get_req_header` call site, and the `mcp-param-` sweep is the only other read
-    # of `conn.req_headers`. Each of these dies under its own mutant; see logs/mutation.md.
+    # One test per header the module compares with the body. The set is derived, not listed:
+    # `header_values/2` is the `get_req_header` call site for all of them, and the `mcp-param-`
+    # sweep is the only other read of `conn.req_headers`. (The three headers read before the
+    # body, `transfer-encoding`, `content-encoding` and `content-type`, have their own checks
+    # and their own tests, each over every line.) Each of these dies under its own mutant; see logs/mutation.md.
 
     test "Origin: a second, disallowed Origin is not ignored" do
       o = opts(allowed_origins: ["https://ok.example"])

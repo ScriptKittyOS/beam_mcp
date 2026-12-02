@@ -1053,8 +1053,10 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
       # listener advertises a stream window that covers the whole body. Bandit 1.14 enforces
       # the stream window it advertises (GHSA-c3g7-2pg5-qvwh); at its default of 65,535 bytes
       # this burst is a flow-control violation, reset with FLOW_CONTROL_ERROR before the cap is
-      # reached (measured on 1.15.0). A window the size of the body is what a server that
-      # expects bodies near the cap would advertise.
+      # reached (measured on 1.15.0). The window here covers the burst so that the cap is
+      # what refuses it. It is not advice: what the adapter queues for a stream is bounded by
+      # this window, so a larger one lets one stream put more in memory before the 413 (the
+      # README has the measurement).
       cap = 1_048_576
       frame = :binary.copy(<<"x">>, 16_384)
 

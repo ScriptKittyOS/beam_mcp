@@ -160,6 +160,70 @@ defmodule BeamMCP.CatalogTest do
     end
   end
 
+  describe "a tool's name is an atom, and no two tools share one" do
+    defmodule TwoNamedPay do
+      def capabilities do
+        open = %{"type" => "object", "additionalProperties" => true}
+
+        strict = %{
+          "type" => "object",
+          "properties" => %{"amount" => %{"type" => "integer", "maximum" => 10}},
+          "required" => ["amount"],
+          "additionalProperties" => false
+        }
+
+        tool = fn description, schema ->
+          %BeamMCP.ToolSpec{
+            name: :pay,
+            command_class: :observe,
+            mode: :read_only,
+            description: description,
+            input_schema: schema
+          }
+        end
+
+        %{tools: [tool.("open", open), tool.("strict", strict)], resources: [], prompts: []}
+      end
+    end
+
+    defmodule NameIsNil do
+      def capabilities do
+        tool = %BeamMCP.ToolSpec{
+          name: nil,
+          command_class: :observe,
+          mode: :read_only,
+          description: "d"
+        }
+
+        %{tools: [tool], resources: [], prompts: []}
+      end
+    end
+
+    # Until 1.0.2 validate/1 answered :ok for both of these. Two tools named `pay` were both
+    # advertised and the first one's schema was the one enforced, so a call the second
+    # (strict) schema refuses was dispatched; a name that is a string passed startup and
+    # raised at the first `tools/list`.
+    test "two tools with one name are refused at startup, by name" do
+      assert {:error, message} = Catalog.validate(TwoNamedPay)
+      assert message =~ ~s(names the tool "pay" more than once)
+      assert_raise ArgumentError, ~r/more than once/, fn -> Server.new(catalog: TwoNamedPay) end
+    end
+
+    test "a tool name that is not an atom is refused at startup" do
+      assert {:error, message} = Catalog.validate(BeamMCP.CatalogTest.BinaryName)
+      assert message =~ "a tool name that is a string, not an atom"
+
+      assert_raise ArgumentError, ~r/not an atom/, fn ->
+        Server.new(catalog: BeamMCP.CatalogTest.BinaryName)
+      end
+    end
+
+    test "nil is not a tool's name" do
+      assert {:error, message} = Catalog.validate(NameIsNil)
+      assert message =~ "a tool name that is nil"
+    end
+  end
+
   describe "fetch/2's documented raise conditions, held to what was measured" do
     defmodule BinaryName do
       def capabilities do

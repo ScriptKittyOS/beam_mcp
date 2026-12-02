@@ -43,6 +43,9 @@ defmodule BeamMCP.Schema do
   `\\d`, `\\s` and `$` read as above there too (measured). From OTP 28 (PCRE2) all of them
   are ASCII. A host on OTP 27 that means ASCII letters writes `[A-Za-z0-9_]`.
   `enum`, `const` and `uniqueItems` compare as JSON does: `1` and `1.0` are the same value.
+  The value a tool receives is the client's, not the schema's: under `enum: [1, 2]` a client
+  that sends `1.0` is admitted and the tool is handed `1.0`, a float. A host that needs an
+  integer says so, `type: integer` beside the `enum`, and `1.0` is then refused.
 
   **Any other keyword is refused, not ignored**: a schema using `oneOf`, `$ref`, `if`, or
   anything else outside the list above is refused when the catalog is validated at startup,

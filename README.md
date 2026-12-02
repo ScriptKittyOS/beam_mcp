@@ -246,6 +246,9 @@ holds, escaped and cut, or the shape of an exit's term, never the values a call 
 stdio must keep its own output off standard output too, which for Elixir's `Logger` means its
 console handler writing to standard error
 (`config :logger, :default_handler, config: [type: :standard_error]`).
+The stdio process serves one client, and that client decides how long: `shutdown` or `exit`
+ends the loop, and the client chooses the revision it is served under (narrow it with
+`supported_versions:`).
 
 **HTTP**: `BeamMCP.Transport.HTTP`, a `Plug` serving the `2026-07-28` stateless model at one
 endpoint: no sessions, no `Mcp-Session-Id`, no SSE resumability. `plug` and `bandit` are optional
@@ -380,14 +383,27 @@ the connection is clean, and an ordinary response is possible.
   value of about 10 MiB for as long as the handler runs, while a body that is one long string
   adds almost nothing (measured on OTP 28 and 29, shape by shape in the threat model). Size a
   host by the decoded figure. The concurrent-request ceiling is
-  your HTTP server's: for `Bandit`/`ThousandIsland` it is `num_acceptors * num_connections`,
-  defaulting to 100 × 16,384 = **1,638,400**. Setting it is the host's capacity decision, and a
-  number this package picked for you would be one it cannot keep.
+  your HTTP server's. For `Bandit`/`ThousandIsland` the number of *connections* is
+  `num_acceptors * num_connections`, defaulting to 100 × 16,384 = **1,638,400**, and over
+  HTTP/1 a connection carries one request at a time. HTTP/2 is on by default on the same
+  port, and there a connection carries up to `max_concurrent_streams` requests at once (500
+  by default in `Bandit` 1.15), each in a process of its own, with one more process from this
+  Plug for each stream that owes a body. Measured: one connection with 200 streams owing a
+  body added 403 processes and 3,139 KiB of process memory. So the ceiling on requests in
+  flight is connections times streams, not connections. Setting it (the two numbers above,
+  `max_concurrent_streams`, or HTTP/2 off) is the host's capacity decision, and a number this
+  package picked for you would be one it cannot keep.
 - It is not a ceiling on bytes read. What the **server** reads before refusing is the cap
   itself over HTTP/1: a declared 32 MiB body is refused after `read_body/2` returns a partial of exactly
-  **1,048,576 bytes**, constant across six socket-buffer settings and four runs (over HTTP/2 the
-  adapter hands whole frames, so the read is the cap plus the frame that crosses it, at most
-  16 KiB; the threat model's row). How much the
+  **1,048,576 bytes**, constant across six socket-buffer settings and four runs. Over HTTP/2
+  the read is the cap plus the piece that crosses it, and a piece is whatever the adapter had
+  queued for the stream, merged into one: it is not one frame. Measured on `Bandit` 1.15.0
+  with its default settings, the read went up to 425,984 bytes past the cap (100 runs, five
+  ways of sending). What the adapter queues for a stream is bounded by the stream's receive
+  window, which it refills to 1 MiB, or to `initial_window_size` if you set that higher: under
+  a 16 MiB window one read took 14,680,064 bytes past the cap before the `413`. Until 1.0.2
+  this page said "at most 16 KiB", which was the frame size and not what was measured. A host
+  that raises the window raises what one stream can make the server hold. How much the
   **client** got onto the wire by then is a different quantity and not a property of this
   package: the same 24 measurements put it between 1.125 MiB and 7.438 MiB, varying run to run
   at one fixed buffer size, so there is no number to design against there, only the
@@ -415,7 +431,8 @@ the connection is clean, and an ordinary response is possible.
   within its own, using a `GOAWAY` the client can read: the backstop against an adapter that
   holds a read again, and a bound you can set below `read_timeout`. Its cost is per connection
   (the client's other streams still open on it end with the `GOAWAY`; a host multiplexing long
-  streams raises `connection_timeout`).
+  streams raises `connection_timeout`). Behind a proxy that carries several clients on one
+  HTTP/2 connection, "the client's other streams" are other clients' requests.
   The `408` is this package's refusal: the JSON-RPC error object
   every refusal carries, with `connection: close` over HTTP/1.1 as for every refusal issued
   before the body is read (over HTTP/2 the stream ends with the response; the header would be a
@@ -479,6 +496,20 @@ revision's design rather than a gap, but an earlier draft of this section said "
 era established is malformed and refused" in a way that read as covering both, and a reviewer was
 right that it claimed more than the code supports. Who may call is `authorize/1`'s question, and
 it is yours.
+
+**Over HTTP/2 your code can be stopped at any instant, and `authorize/1` runs for requests
+already abandoned.** Each stream runs in a process of its own. When its connection ends under
+it (the client goes away, the adapter's limit on resets is passed, this Plug's connection
+deadline closes it, or the connection has been silent for `ThousandIsland`'s `read_timeout`,
+60 seconds by default), that process is killed, and code in `authorize/1`, `authorize_body/2`
+or a tool stops where it is: an `after` block does not run. Measured with a 1 second
+connection `read_timeout`: a hook written `try ... after` sent its first message and neither
+its last nor the one in `after`. So what must be released is held by a process that monitors
+the caller, not by `after`; and a tool that runs longer than the connection's idle timeout
+while its client says nothing is ended mid-call. A stream the client reset straight after its
+headers still reaches `authorize/1` (measured: 50 of 50, the reset already in the process's
+mailbox), so a hook that calls a database pays for each; `Bandit` bounds resets at 500 per 10
+seconds per connection. Keep the hook cheap.
 
 ## What of `2026-07-28` this transport implements
 

@@ -106,7 +106,12 @@ defmodule BeamMCP.Connectome.Surface do
 
   `read/2` and `call/2` build a graph, encode it and return; they write nothing -- not to the
   collector's table, not to any persistent term, not to the disk. A test compares
-  the package's state before and after, term for term, and holds it equal. One consequence
+  the package's state before and after, term for term, and holds it equal. Two things a
+  declared build does outside that state, both gone or harmless when it returns: it starts
+  an `:xref` server and stops it before returning (from 1.0.2 also when its caller is
+  killed mid-build), and for an application in scope that is not loaded it loads the
+  application's specification (`Application.load/1`, which starts nothing), because the
+  module list is read from it. One consequence
   a host should expect: the *tool's* call is a dispatch like any other, and a running
   collector records every dispatch, so after the first `tools/call` of the tool the observed
   graph carries the tool's own edge (the resource path is not a dispatch and adds nothing);

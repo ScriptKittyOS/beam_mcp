@@ -547,6 +547,48 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       assert :ok = v.([1, 2], %{"uniqueItems" => true})
     end
 
+    test "an enum of integers admits 1.0 and hands it on as sent; type: integer beside it refuses" do
+      # Stated in the Schema moduledoc: the value a tool receives is the client's spelling.
+      open = %{"type" => "object", "properties" => %{"a" => %{"enum" => [1, 2]}}}
+      assert :ok = BeamMCP.Schema.validate(%{"a" => 1.0}, open)
+
+      strict = %{
+        "type" => "object",
+        "properties" => %{"a" => %{"type" => "integer", "enum" => [1, 2]}}
+      }
+
+      assert {:error, _} = BeamMCP.Schema.validate(%{"a" => 1.0}, strict)
+      assert :ok = BeamMCP.Schema.validate(%{"a" => 1}, strict)
+
+      defmodule Levels do
+        def capabilities do
+          tool = %BeamMCP.ToolSpec{
+            name: :lvl,
+            command_class: :observe,
+            mode: :read_only,
+            description: "d",
+            input_schema: %{"type" => "object", "properties" => %{"level" => %{"enum" => [1, 2]}}}
+          }
+
+          %{tools: [tool], resources: [], prompts: []}
+        end
+      end
+
+      me = self()
+      dispatch = fn _n, args, _o -> send(me, {:dispatched, args}) && {:ok, %{}} end
+
+      {_state, %{"result" => %{"isError" => false}}} =
+        Server.handle_message(Server.new(catalog: Levels, dispatch: dispatch), %{
+          "jsonrpc" => "2.0",
+          "id" => 1,
+          "method" => "tools/call",
+          "params" => %{"name" => "lvl", "arguments" => %{"level" => 1.0}, "_meta" => @meta}
+        })
+
+      assert {:dispatched, %{level: level}} = dispatched()
+      assert is_float(level)
+    end
+
     test "enum, const and uniqueItems compare as JSON: 1 is 1.0, at any depth" do
       at = fn sub -> %{"properties" => %{"a" => sub}} end
 

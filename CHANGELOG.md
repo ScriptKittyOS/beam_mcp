@@ -226,6 +226,34 @@ All notable changes to this project are documented here. The format follows
   are refused by both transports before the module is called. Stated in the README and on
   the callback, with tests. `docs/connectome-observed.md` now says that an observed edge
   records a call that reached the host's dispatch, whatever dispatch answered.
+- **`BeamMCP.Catalog.validate/1` accepted a tool name that was not an atom, and two tools with
+  one name**, though it refuses both for prompts and resources. A name that was a string
+  passed startup and raised at the first `tools/list`. Two tools with one name were both
+  advertised and the first one's schema was enforced for both, so a call the second schema
+  refuses was dispatched (measured on `1.0.1`). Both are now refused at startup, by
+  `validate/1` and so by `BeamMCP.Server.new/1` and both transports. A host whose catalog
+  has either now fails to start, naming it. `BeamMCP.Connectome.Declared.build/1` answers
+  such a catalog `{:error, {:invalid, :catalog, message}}`, where a tool named twice was
+  answered `{:error, {:graph, {:duplicate_node, id}}}`.
+- **The README and the threat model gave the ceiling on requests in flight as the number of
+  connections.** HTTP/2 is on by default in `Bandit`, and a connection carries up to 500
+  streams, each in its own process, with one more process from this Plug for a stream that
+  owes a body: one connection with 200 such streams added 403 processes (measured). Both
+  pages now say connections times streams.
+- **The pages said a read before a `413` over HTTP/2 overshoots the cap by "at most 16 KiB".**
+  That was the frame size. The adapter merges what it has queued for a stream into one piece,
+  so the read is the cap plus a piece: up to 425,984 bytes past the cap with `Bandit`
+  1.15.0's defaults (measured, 100 runs), and 14,680,064 past it under a 16 MiB
+  `initial_window_size`. The pages now give the measurements and what bounds them (the
+  stream's receive window). No code changed: the bytes are in the adapter's memory before
+  this Plug is handed them.
+- **Nothing told a host that over HTTP/2 its code can be killed mid-call.** When a connection
+  ends under a stream, the stream's process is killed and an `after` block in `authorize/1`
+  or a tool does not run (measured); `authorize/1` also runs for a stream the client has
+  already reset (50 of 50). The README now says both and what to do about each, and that a
+  stdio client can end the server and chooses the revision.
+- **`SECURITY.md` still called the package pre-1.0**, in two places. Corrected, with what a
+  patch release may change.
 - **A connectome read whose client went away left an `:xref` server behind, for the life of
   the VM** (measured on `1.0.1`; the code is the same from `0.4.0`, by reading it).
   `BeamMCP.Connectome.Declared.build/1`

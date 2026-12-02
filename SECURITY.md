@@ -99,7 +99,10 @@ The package's own code, `lib/`:
 Recorded so they are not reported as discoveries, and so their status is not mistaken for
 ignorance of them:
 
-- **The package is pre-1.0.** The API may still change between minor versions.
+- **What this package bounds and does not close is written down.** Every row of
+  [`docs/threat-model.md`](docs/threat-model.md) marked BOUNDED or DELEGATED says what is left
+  to the host or to the HTTP server, with the measurement. A report that such a row is wrong,
+  or that its number does not hold, is a finding; a report that restates the row is not.
 
 ## Published advisories
 
@@ -122,9 +125,11 @@ final for a CVE; the advisories stand as published.
 
 ## Supported versions
 
-Fixes land on the latest published minor. Earlier minors are not backported, and while the
-package is `0.x` a fix may arrive in a release that also carries a wire change; the changelog
-entry says so when it does.
+Fixes land on the latest published minor, as a patch release. Earlier minors are not
+backported. A patch release changes no line of `docs/public-api.txt`. A security fix can
+still change what a request is answered with, since refusing what was served is the fix; the
+changelog entry then says who it changes, and `UPGRADING.md` lists those entries for each
+patch release that has any.
 
 | version | supported |
 |---|---|
