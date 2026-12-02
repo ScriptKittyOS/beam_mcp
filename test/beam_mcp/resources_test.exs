@@ -478,11 +478,6 @@ defmodule BeamMCP.ResourcesTest do
       r = call(s, "resources/read", %{"uri" => "injected://only-here/tree/x/y/z"})["result"]
       assert [%{"text" => "x/y/z"}] = r["contents"]
 
-      # "across segments" means every character: a newline inside the expansion is matched
-      # too (a review lane measured `.+` stopping at one).
-      r = call(s, "resources/read", %{"uri" => "injected://only-here/tree/x\ny"})["result"]
-      assert [%{"text" => "x\ny"}] = r["contents"]
-
       # {id} is one segment: a slash inside it is not a match, so the uri is not listed.
       r = call(s, "resources/read", %{"uri" => "injected://only-here/by-id/4/2"})
       assert r["error"]["code"] == -32_602
@@ -497,6 +492,105 @@ defmodule BeamMCP.ResourcesTest do
       assert [%{"text" => "notes.txt"}] = r["contents"]
       r = call(s, "resources/read", %{"uri" => "injected://only-here/notes-txt"})
       assert r["error"]["code"] == -32_602
+    end
+
+    # The uri reaches the catalog's reader exactly as the client sent it, undecoded. Until
+    # 1.0.2 `{var}` was any run of bytes without a raw `/`, so a reader that percent-decodes
+    # what it is handed, or maps it to a path, was handed `..`, `..%2F..%2Fetc%2Fpasswd` and
+    # `a%00` as "one segment" (measured on 1.0.1 with such a reader). A variable is now one
+    # segment read either way: as sent, and percent-decoded once.
+    test "{var} does not match a dot segment, a separator or a control character, sent raw or percent-encoded" do
+      s = state(Injected)
+
+      for id <- [
+            "..",
+            ".",
+            "%2E%2E",
+            ".%2e",
+            "%2E",
+            "..%2F..%2Fetc%2Fpasswd",
+            "a%2fb",
+            "a%5Cb",
+            "a%5cb",
+            "a\\b",
+            "a%00",
+            <<"a", 0, "b">>,
+            "a\nb",
+            "a\tb",
+            "a\x7Fb",
+            "a%0Ab",
+            "a%0d",
+            "a%1F",
+            "a%7f"
+          ] do
+        uri = "injected://only-here/by-id/" <> id
+        r = call(s, "resources/read", %{"uri" => uri})
+
+        # Refused by the server: the reader (which would have answered) never ran.
+        assert r["error"]["code"] == -32_602, inspect(id)
+        assert r["error"]["message"] == "Resource not found", inspect(id)
+        refute Catalog.readable?(Injected, uri), inspect(id)
+      end
+    end
+
+    test "{var} still matches what an id may be: spaces, other scripts, a bare percent, dots inside" do
+      s = state(Injected)
+
+      for id <- [
+            "42",
+            "4 2",
+            "caf\u00e9",
+            "\u65e5\u672c",
+            "100%",
+            "%",
+            "a%2",
+            "a%20b",
+            "%41",
+            "a%2Eb",
+            "a.b",
+            "...",
+            "..a",
+            "a..",
+            "?x=1&y=2",
+            "a:b@c"
+          ] do
+        uri = "injected://only-here/by-id/" <> id
+        r = call(s, "resources/read", %{"uri" => uri})
+        assert [%{"uri" => ^uri}] = r["result"]["contents"], inspect(id)
+      end
+    end
+
+    test "{+var} crosses segments, dot segments included, and refuses control characters, raw or percent-encoded" do
+      s = state(Injected)
+
+      # Reserved expansion is defined to carry separators, so what a path under it may be is
+      # the reader's to decide: it is handed these.
+      for path <- ["x/y/z", "x/../y", "..", "x%2Fy", "x\\y", "a b/c%20d"] do
+        uri = "injected://only-here/tree/" <> path
+        r = call(s, "resources/read", %{"uri" => uri})
+        assert [%{"text" => ^path}] = r["result"]["contents"], inspect(path)
+      end
+
+      # A control character is in no path. Until 1.0.2 a newline here was matched, and a test
+      # in this file said so.
+      for path <- ["x\ny", "x%00", <<"x", 0>>, "x%0Ay", "x/%1f", "x\x7F", "x%7F/y"] do
+        r = call(s, "resources/read", %{"uri" => "injected://only-here/tree/" <> path})
+        assert r["error"]["code"] == -32_602, inspect(path)
+      end
+    end
+
+    test "the rule is per variable: in a uri without slashes, and beside a literal" do
+      # An opaque uri has no segment to speak of; the variable is what a reader maps.
+      refute Catalog.template_matches?("doc:{id}", "doc:..")
+      refute Catalog.template_matches?("doc:{id}", "doc:%2e%2E")
+      assert Catalog.template_matches?("doc:{id}", "doc:a..b")
+      refute Catalog.template_matches?("x://{a}/{b}", "x://a/..")
+      refute Catalog.template_matches?("x://{a}/{b}", "x://%2E/b")
+      assert Catalog.template_matches?("x://{a}/{b}", "x://a/b")
+      # A literal after a variable still ends it: nothing here is possessive.
+      assert Catalog.template_matches?("x://d/{name}.json", "x://d/a.b.json")
+      refute Catalog.template_matches?("x://d/{name}.json", "x://d/a.b.jsonx")
+      assert Catalog.template_matches?("r://{+owner}/blob/{+path}", "r://o/n/blob/a/blob/b")
     end
 
     # The code is the revision's: 2026-07-28 says a resource that does not exist MUST be

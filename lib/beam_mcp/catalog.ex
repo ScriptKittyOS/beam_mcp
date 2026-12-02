@@ -176,17 +176,33 @@ defmodule BeamMCP.Catalog do
 
   @doc """
   Whether a `resources/read` uri is served at all: listed by `resources/1`, or matched by a
-  template `templates/1` returns. RFC 6570 level 1 plus reserved expansion, and nothing more:
-  `{var}` matches one non-empty segment (a run of one or more characters without `/` -- a
-  resource with an empty id is not one the template names), `{+var}` matches one or more
-  characters of any kind, across segments; every other character of the template is literal.
-  A template carrying any other expression is refused by `validate/1`, so nothing is matched
-  by a rule the package does not state.
+  template `templates/1` returns. RFC 6570 level 1 plus reserved expansion, and nothing more;
+  every character of a template outside an expression is literal. A template carrying any
+  other expression is refused by `validate/1`, so nothing is matched by a rule the package
+  does not state.
+
+  The uri is matched, and handed to `c:read_resource/1`, exactly as the client sent it: it is
+  not percent-decoded and not normalised. So a variable is held to what it may be read as,
+  sent raw or percent-decoded once:
+
+    * `{var}` matches one non-empty segment. It does not match a run holding `/` or `\\`,
+      `%2F` or `%5C`, a control character (0x00 to 0x1F, 0x7F) or the percent-encoding of
+      one, and it does not match a dot segment: `.` or `..`, with `%2E` read as the dot. A
+      resource with an empty id is not one the template names.
+    * `{+var}` matches one or more characters across segments. Reserved expansion carries
+      separators by definition, so `/`, `\\`, `..` and their encodings are matched and are
+      the reader's to decide. A control character or the percent-encoding of one is not.
+
+  Until 1.0.2 `{var}` was any run of bytes without a raw `/`, and `{+var}` any bytes at all.
+  What this does not do for a reader: a uri is decoded once here and a reader that decodes
+  twice (`%252F`) is not covered, nor is what a file system does with a name (a trailing dot
+  or space, a reserved device name).
   """
   @spec readable?(module(), String.t()) :: boolean()
   def readable?(catalog, uri) when is_binary(uri) do
     Enum.any?(resources(catalog), &(&1.uri == uri)) or
-      Enum.any?(templates(catalog), &template_matches?(&1.uri_template, uri))
+      (not control?(uri) and
+         Enum.any?(templates(catalog), &variables_match?(&1.uri_template, uri)))
   end
 
   # An expression the matcher claims: `{varname}` or `{+varname}`, varname as RFC 6570 spells
@@ -197,18 +213,175 @@ defmodule BeamMCP.Catalog do
   @varchar "(?:[A-Za-z0-9_]|%[0-9A-Fa-f]{2})"
   @claimed ~r/\A\{\+?#{@varchar}(?:\.?#{@varchar})*\}\z/
 
-  @doc false
-  def template_matches?(template, uri) do
-    pattern =
-      template
-      |> String.split(@expression, include_captures: true)
-      |> Enum.map_join(fn
-        "{+" <> _ -> ".+"
-        "{" <> _ -> "[^/]+"
-        literal -> Regex.escape(literal)
-      end)
+  # A control character, or the percent-encoding of one. No variable of either kind matches
+  # one, so the question is asked of the whole uri, once, before any template is tried.
+  @control ~r/[\x00-\x1F\x7F]|%(?:[01][0-9A-Fa-f]|7[Ff])/
 
-    Regex.match?(~r/\A#{pattern}\z/s, uri)
+  defp control?(uri), do: Regex.match?(@control, uri)
+
+  # ---- the matcher ----------------------------------------------------------------------
+  #
+  # A template is walked as a row of places, and the uri is read once, a byte at a time, with
+  # the set of places the match may be at kept as it goes. Nothing is tried twice, so the cost
+  # is the uri's length times the template's, whatever either holds. Until 1.0.2 a template
+  # was turned into a regular expression (`[^/]+` for a variable), and the library that ran
+  # it backtracks: two variables in one segment cost the square of the uri, 37 seconds for
+  # one 600 KB uri (measured on 1.0.1), and the library's step limit did not count the steps
+  # that cost it.
+  #
+  # The answer is the one the expression gave: true when there is some way to give every
+  # variable a value. Each token of the template keeps one small integer:
+  #
+  #   * a literal, a bit per byte of it: bit j is set when its first j + 1 bytes have just
+  #     been read (several may be, in a literal that repeats itself);
+  #   * a `{+var}`, 1 once it holds at least one byte;
+  #   * a `{var}`, seven bits, for what it holds so far: one dot, two dots, or anything else,
+  #     with two bits apiece for being inside the `%2E` that spells a first or a second dot.
+  #     Only "anything else" lets the next token begin, which is the rule that a variable is
+  #     not a dot segment, kept without ever knowing where the variable began.
+  #
+  # A token may take the byte at hand when the token before it was complete after the byte
+  # before: a literal read to its end, a `{+var}` holding a byte, a `{var}` holding anything
+  # but dots.
+  import Bitwise
+
+  @in_first_dot 0b0000011
+  @one_dot 0b0000100
+  @in_second_dot 0b0011000
+  @two_dots 0b0100000
+  @held 0b1000000
+
+  @doc false
+  def template_matches?(template, uri), do: not control?(uri) and variables_match?(template, uri)
+
+  defp variables_match?(template, uri) do
+    tokens = template_tokens(template)
+    walk(uri, tokens, Enum.map(tokens, fn _token -> 0 end), 1, %{})
+  end
+
+  defp template_tokens(template) do
+    for piece <- String.split(template, @expression, include_captures: true), piece != "" do
+      case piece do
+        "{+" <> _ -> :reserved
+        "{" <> _ -> :segment
+        literal -> {:literal, byte_size(literal), literal_table(literal, 0, %{})}
+      end
+    end
+  end
+
+  # For each byte of the literal, the bits of the places it stands at.
+  defp literal_table(<<>>, _at, table), do: table
+
+  defp literal_table(<<byte, rest::binary>>, at, table),
+    do: literal_table(rest, at + 1, Map.update(table, byte, 1 <<< at, &(&1 ||| 1 <<< at)))
+
+  defp walk(<<>>, tokens, states, first, _skips), do: matched?(tokens, states, first)
+
+  defp walk(<<byte, rest::binary>> = uri, tokens, states, first, skips) do
+    next = step(tokens, states, first, byte, byte_kind(uri))
+
+    cond do
+      Enum.all?(next, &(&1 == 0)) -> false
+      next == states -> skip(rest, tokens, next, skips)
+      true -> walk(rest, tokens, next, 0, skips)
+    end
+  end
+
+  # The template is matched when its last token is complete after the uri's last byte; a
+  # template with no token matches the uri with no byte.
+  defp matched?([], [], first), do: first == 1
+  defp matched?([token], [state], _first), do: complete(token, state) == 1
+  defp matched?([_token | tokens], [_state | states], first), do: matched?(tokens, states, first)
+
+  defp step([], [], _may_begin, _byte, _kind), do: []
+
+  defp step([token | tokens], [state | states], may_begin, byte, kind) do
+    [
+      advance(token, state, may_begin, byte, kind)
+      | step(tokens, states, complete(token, state), byte, kind)
+    ]
+  end
+
+  defp complete({:literal, size, _table}, state), do: state >>> (size - 1) &&& 1
+  defp complete(:reserved, state), do: state
+  defp complete(:segment, state), do: state >>> 6 &&& 1
+
+  defp advance({:literal, _size, table}, state, may_begin, byte, _kind),
+    do: (state <<< 1 ||| may_begin) &&& Map.get(table, byte, 0)
+
+  defp advance(:reserved, state, may_begin, _byte, _kind), do: state ||| may_begin
+
+  # A `{var}` and the byte at hand. A separator, raw or as the `%` that begins the encoding
+  # of one, is taken by no state. The bytes after the `%` of a `%2E` carry the two "inside a
+  # dot" bits along to the dot they spell, whatever else takes them.
+  defp advance(:segment, _state, _may_begin, _byte, :separator), do: 0
+
+  defp advance(:segment, state, may_begin, _byte, kind) do
+    inside = (state &&& (@in_first_dot ||| @in_second_dot)) <<< 1
+    one = state &&& @one_dot
+    past = if (state &&& (@two_dots ||| @held)) == 0, do: 0, else: @held
+
+    case kind do
+      :dot -> inside ||| may_begin <<< 2 ||| one <<< 3 ||| past
+      :encoded_dot -> inside ||| may_begin ||| one <<< 1 ||| past
+      :plain -> inside ||| past ||| if(may_begin == 1 or one != 0, do: @held, else: 0)
+    end
+  end
+
+  defp byte_kind(<<?., _::binary>>), do: :dot
+  defp byte_kind(<<c, _::binary>>) when c in [?/, ?\\], do: :separator
+  defp byte_kind(<<?%, ?2, e, _::binary>>) when e in [?E, ?e], do: :encoded_dot
+  defp byte_kind(<<?%, ?2, f, _::binary>>) when f in [?F, ?f], do: :separator
+  defp byte_kind(<<?%, ?5, c, _::binary>>) when c in [?C, ?c], do: :separator
+  defp byte_kind(_other), do: :plain
+
+  # A byte left the states as they were. If any byte that no token is waiting for would too
+  # (no literal is part read, no `{var}` is counting dots), the walk jumps to the next byte
+  # some token is waiting for: the first byte of a literal that may begin, and for a `{var}`
+  # the four that are not plain to it. A long value is then one search, not a step per byte.
+  defp skip(rest, tokens, states, skips) do
+    if step(tokens, states, 0, :none, :plain) == states do
+      {pattern, skips} = waited_for(tokens, states, skips)
+
+      case pattern && :binary.match(rest, pattern) do
+        nil -> matched?(tokens, states, 0)
+        :nomatch -> matched?(tokens, states, 0)
+        {0, _} -> walk(rest, tokens, states, 0, skips)
+        {at, _} -> walk(binary_part(rest, at, byte_size(rest) - at), tokens, states, 0, skips)
+      end
+    else
+      walk(rest, tokens, states, 0, skips)
+    end
+  end
+
+  defp waited_for(tokens, states, skips) do
+    case skips do
+      %{^states => pattern} ->
+        {pattern, skips}
+
+      _ ->
+        bytes = waited_bytes(tokens, states, 0)
+        pattern = if bytes != [], do: :binary.compile_pattern(Enum.uniq(bytes))
+        {pattern, Map.put(skips, states, pattern)}
+    end
+  end
+
+  defp waited_bytes([], [], _may_begin), do: []
+
+  defp waited_bytes([token | tokens], [state | states], may_begin) do
+    here =
+      case token do
+        {:literal, _size, table} when may_begin == 1 ->
+          for {byte, bits} <- table, (bits &&& 1) == 1, do: <<byte>>
+
+        :segment when may_begin == 1 or state != 0 ->
+          [".", "/", "\\", "%"]
+
+        _ ->
+          []
+      end
+
+    here ++ waited_bytes(tokens, states, complete(token, state))
   end
 
   # The first `{...}` the matcher does not claim, or a bare brace outside any expression (not
