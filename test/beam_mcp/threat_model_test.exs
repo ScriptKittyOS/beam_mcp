@@ -200,6 +200,29 @@ defmodule BeamMCP.ThreatModelTest do
       assert message =~ ~s(duplicate key "name")
     end
 
+    # The refusal names the key through inspect/1, whose printable limit counts characters, not
+    # bytes. Each key below is long in bytes and, for the first three, short in graphemes: the
+    # shapes that walked through a bound which counted graphemes in the schema's refusals.
+    test "a repeated key of any length draws a refusal under 64 KB, measured in bytes" do
+      keys = [
+        "k" <> String.duplicate(<<0x0301::utf8>>, 200_000),
+        String.duplicate(<<0x1F468::utf8, 0x200D::utf8>>, 60_000),
+        String.duplicate(<<0x1100::utf8>>, 130_000),
+        String.duplicate("k", 400_000),
+        # U+0001, written as JSON writes it: six bytes in the body, one in the key, and
+        # inspect/1 prints it escaped.
+        String.duplicate("\\u0001", 80_000)
+      ]
+
+      for key <- keys do
+        body = ~s({"jsonrpc":"2.0","id":1,"method":"ping","params":{"#{key}":1,"#{key}":2}})
+        conn = post(body, "ping")
+        assert conn.status == 400
+        assert %{"error" => %{"code" => -32_600}} = Jason.decode!(conn.resp_body)
+        assert byte_size(conn.resp_body) < 65_536
+      end
+    end
+
     test "over stdio a line with a repeated key is -32600 naming the key, and the loop keeps going" do
       ping = ~s({"jsonrpc":"2.0","id":2,"method":"ping"})
       [first, second] = drive_stdio(@dup <> "\n" <> ping <> "\n") |> lines()
