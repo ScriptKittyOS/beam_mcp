@@ -511,6 +511,22 @@ defmodule BeamMCP.ResourcesTest do
       assert r["error"]["data"] == %{"uri" => "injected://elsewhere"}
     end
 
+    # The uri is the client's own string, of any length the body cap admits. It goes back once,
+    # as the data the specification asks for; the message used to spell it a second time.
+    test "a not-found refusal carries the uri once, whatever its length" do
+      for size <- [10, 200_000] do
+        uri = "injected://elsewhere/" <> String.duplicate("é", size)
+        r = call(state(Injected), "resources/read", %{"uri" => uri})
+        assert r["error"]["message"] == "Resource not found"
+        assert r["error"]["data"] == %{"uri" => uri}
+        assert byte_size(BeamMCP.JSON.encode!(r)) < byte_size(uri) + 512
+      end
+
+      # The reader's own refusal is the same message; its reason rides beside the uri.
+      r = call(state(Injected), "resources/read", %{"uri" => "injected://only-here/z"})
+      assert r["error"]["message"] == "Resource not found"
+    end
+
     test "the same refusal is -32002 at 2025-11-25, the code that revision names" do
       r = call(state(Injected), "resources/read", %{"uri" => "injected://elsewhere"}, @legacy)
       assert r["error"]["code"] == -32_002

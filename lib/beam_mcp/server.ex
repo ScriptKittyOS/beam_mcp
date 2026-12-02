@@ -656,9 +656,15 @@ defmodule BeamMCP.Server do
     if Catalog.readable?(catalog, uri) do
       answer_read(state, id, uri, catalog.read_resource(uri))
     else
-      error(id, -32_002, "Resource not found: #{uri}", %{"uri" => uri})
+      not_found(id, uri, %{})
     end
   end
+
+  # The uri goes back once, as the `data` the specification asks for, and never in the message
+  # as well: it is the client's own string, of any length up to the body cap, and a refusal
+  # that spelled it twice was twice the size of the request that drew it.
+  defp not_found(id, uri, more),
+    do: error(id, -32_002, "Resource not found", Map.put(more, "uri", uri))
 
   # The reader's answer to the wire. Only the shape is the package's: a list of contents
   # items is encoded; an error is the not-found code (-32002 here, renamed to -32602 on the
@@ -677,12 +683,8 @@ defmodule BeamMCP.Server do
     end
   end
 
-  defp answer_read(_state, id, uri, {:error, reason}) do
-    error(id, -32_002, "Resource not found: #{uri}", %{
-      "uri" => uri,
-      "reason" => to_json_value(reason)
-    })
-  end
+  defp answer_read(_state, id, uri, {:error, reason}),
+    do: not_found(id, uri, %{"reason" => to_json_value(reason)})
 
   defp answer_read(_state, id, _uri, _other) do
     error(
@@ -700,8 +702,9 @@ defmodule BeamMCP.Server do
          {:ok, args} <- prompt_arguments(spec, arguments) do
       answer_prompt(id, name, catalog, catalog.get_prompt(name, args))
     else
+      # The name goes back once, as data: it is the client's own string (see not_found/3).
       {:unknown, name} ->
-        error(id, -32_602, "Invalid params: unknown prompt #{name}", %{"name" => name})
+        error(id, -32_602, "Invalid params: unknown prompt", %{"name" => name})
 
       {:invalid, reason} ->
         error(id, -32_602, "Invalid params: #{reason}", %{"name" => name, "reason" => reason})

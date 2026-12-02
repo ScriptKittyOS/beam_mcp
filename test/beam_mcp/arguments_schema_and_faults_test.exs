@@ -197,7 +197,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       response = call(%{"opts" => %{"mode" => "safe", "evil" => 1}})
       assert :not_dispatched = dispatched()
       assert %{"result" => %{"isError" => true} = result} = response
-      assert inspect(result) =~ "opts.evil"
+      assert inspect(result) =~ "unknown property in opts: evil"
     end
 
     test "a nested required and a nested enum are refused" do
@@ -241,14 +241,111 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       inner = Map.new(1..1_000, &{"p#{String.pad_leading(Integer.to_string(&1), 4, "0")}", 0})
       assert {:error, reason} = BeamMCP.Schema.validate(%{long => inner}, schema)
 
-      assert byte_size(reason) < 8_000, "a #{byte_size(reason)}-byte refusal"
-      assert reason =~ String.duplicate("k", 32) <> "….p0001"
+      assert byte_size(reason) < 1_024, "a #{byte_size(reason)}-byte refusal"
+      assert reason =~ "unknown properties in " <> String.duplicate("k", 32) <> "…: p0001, p0002"
       refute reason =~ String.duplicate("k", 33)
       assert reason =~ ~r/ and 936 more$/
 
-      # Within the bounds a refusal reads exactly as it always has.
-      assert {:error, "unknown properties: a.x, a.y"} =
+      # The path is written once, before the names; at the top level there is none.
+      assert {:error, "unknown properties in a: x, y"} =
                BeamMCP.Schema.validate(%{"a" => %{"x" => 1, "y" => 2}}, schema)
+
+      assert {:error, "unknown properties: x, y"} =
+               BeamMCP.Schema.validate(%{"x" => 1, "y" => 2}, %{
+                 "type" => "object",
+                 "additionalProperties" => false
+               })
+    end
+
+    # The bound is in bytes. Its first form cut a key at 32 "characters" with String.slice/3,
+    # which counts graphemes, and a base letter followed by any number of combining marks is
+    # one grapheme: the key came back whole, once per unknown name, and a 1 MB request drew a
+    # 128 MB response. Every size here is asserted with byte_size/1 on the whole refusal, with
+    # keys that are long in bytes and short in graphemes.
+    @grapheme_schema %{
+      "type" => "object",
+      "additionalProperties" => %{
+        "type" => "object",
+        "properties" => %{},
+        "additionalProperties" => false
+      }
+    }
+
+    for {label, key} <- [
+          {"combining marks", "k" <> String.duplicate("́", 6_000)},
+          {"a zero-width joiner chain", String.duplicate("\u{1F468}‍", 2_000)},
+          {"a Hangul jamo run", "ᄀ" <> String.duplicate("ᅡ", 4_000)},
+          {"plain ASCII", String.duplicate("k", 12_000)},
+          {"bytes that are not UTF-8", String.duplicate(<<0xFF>>, 12_000)}
+        ] do
+      test "a refusal stays small when a path segment is one long key of #{label}" do
+        key = unquote(key)
+        arguments = %{key => Map.new(1..100, &{"p#{&1}", 0})}
+        assert {:error, reason} = BeamMCP.Schema.validate(arguments, @grapheme_schema)
+
+        assert byte_size(reason) < 1_024,
+               "a #{byte_size(key)}-byte key gave a #{byte_size(reason)}-byte refusal"
+      end
+    end
+
+    test "a refusal is the same size whatever the size of the key above it" do
+      sizes =
+        for marks <- [100, 10_000, 500_000] do
+          key = "k" <> String.duplicate("́", marks)
+          arguments = %{key => Map.new(1..100, &{"p#{&1}", 0})}
+          assert {:error, reason} = BeamMCP.Schema.validate(arguments, @grapheme_schema)
+          byte_size(reason)
+        end
+
+      assert [size, size, size] = sizes
+    end
+
+    test "long keys at every level of the path, and long names under them, stay bounded" do
+      leaf = %{"type" => "object", "properties" => %{}, "additionalProperties" => false}
+
+      schema =
+        Enum.reduce(1..3, leaf, fn _, sub ->
+          %{"type" => "object", "additionalProperties" => sub}
+        end)
+
+      key = fn n -> "#{n}" <> String.duplicate("́", 5_000) end
+      names = Map.new(1..100, &{String.duplicate("\u{1F468}‍", 500) <> "#{&1}", 0})
+      arguments = %{key.(1) => %{key.(2) => %{key.(3) => names}}}
+
+      assert {:error, reason} = BeamMCP.Schema.validate(arguments, schema)
+      # 3 path segments and 64 names, each at most 32 code points of at most 4 bytes, plus "…".
+      assert byte_size(reason) < (3 + 64) * (32 * 4 + 3 + 2) + 64
+      assert reason =~ ~r/ and 36 more$/
+    end
+
+    test "a tools/call refusal on the wire does not grow with the request" do
+      Process.put(:later_schema, @grapheme_schema)
+      server = Server.new(catalog: ChangingCatalog, dispatch: fn _, _, _ -> {:ok, %{}} end)
+
+      [small, large] =
+        for marks <- [100, 400_000] do
+          key = "k" <> String.duplicate("́", marks)
+
+          body =
+            BeamMCP.JSON.encode!(%{
+              "jsonrpc" => "2.0",
+              "id" => 1,
+              "method" => "tools/call",
+              "params" => %{
+                "name" => "later",
+                "arguments" => %{key => Map.new(1..100, &{"p#{&1}", 0})},
+                "_meta" => @meta
+              }
+            })
+
+          {:ok, message} = BeamMCP.JSON.decode(body)
+          {_state, response} = Server.handle_message(server, message)
+          assert response["result"]["isError"]
+          byte_size(BeamMCP.JSON.encode!(response))
+        end
+
+      assert small == large
+      assert large < 4_096
     end
 
     test "additionalProperties as a schema checks every undeclared property, naming its path" do

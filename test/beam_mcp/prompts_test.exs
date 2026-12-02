@@ -453,6 +453,14 @@ defmodule BeamMCP.PromptsTest do
       assert r["error"]["data"] == %{"name" => "nope"}
     end
 
+    test "an unknown prompt's refusal carries the name once, whatever its length" do
+      name = String.duplicate("é", 200_000)
+      r = call(state(Injected), "prompts/get", %{"name" => name})
+      assert r["error"]["message"] == "Invalid params: unknown prompt"
+      assert r["error"]["data"] == %{"name" => name}
+      assert byte_size(BeamMCP.JSON.encode!(r)) < byte_size(name) + 512
+    end
+
     test "a reader's error is -32602 carrying the reason as data" do
       r = call(state(Injected), "prompts/get", %{"name" => "zeta"})
       assert r["error"]["code"] == -32_602

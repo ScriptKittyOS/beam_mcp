@@ -275,8 +275,11 @@ defmodule BeamMCP.Schema do
 
   defp check_required(object, required, path) do
     case Enum.reject(required, &Map.has_key?(object, &1)) do
-      [] -> :ok
-      missing -> {:error, "missing required propert#{plural(missing)}: #{names(path, missing)}"}
+      [] ->
+        :ok
+
+      missing ->
+        {:error, "missing required propert#{plural(missing)}#{within(path)}: #{names(missing)}"}
     end
   end
 
@@ -288,7 +291,7 @@ defmodule BeamMCP.Schema do
 
     case Map.get(schema, "additionalProperties", true) do
       false when extra != [] ->
-        {:error, "unknown propert#{plural(extra)}: #{names(path, extra)}"}
+        {:error, "unknown propert#{plural(extra)}#{within(path)}: #{names(extra)}"}
 
       %{} = sub ->
         Enum.reduce_while(extra, :ok, fn key, :ok ->
@@ -434,12 +437,20 @@ defmodule BeamMCP.Schema do
   defp continue_or_halt(:ok), do: {:cont, :ok}
   defp continue_or_halt(error), do: {:halt, error}
 
-  # A refusal's size is bounded whatever the request holds. A path segment is a key the client
-  # chose, so each is shown to at most @segment_max characters, and a list of names stops at
-  # @names_max with a count of the rest. The path's label is built once per refusal, never once
-  # per name: an earlier form spelled the whole path again for every unknown key, so one long
-  # key above many unknown ones made a refusal hundreds of times the size of the request (a
-  # 13 KB body gave 4 MB; at the 1 MiB cap, gigabytes). Labels within the bounds are unchanged.
+  # A refusal's size is bounded in BYTES whatever the request holds. Two rules, and both are
+  # needed:
+  #
+  #   1. A key the client chose is shown to at most @segment_max code points, so at most
+  #      4 x @segment_max bytes. The unit is the code point because its size in bytes has a
+  #      ceiling. A grapheme has none: a base letter followed by any number of combining marks
+  #      is one grapheme, so a cut that counted graphemes (String.slice/3, the first form of
+  #      this bound) returned such a key whole, and a 1 MB request drew a 128 MB refusal.
+  #   2. The path is written once per refusal and the names after it, never the path again for
+  #      every name. A list of names stops at @names_max with a count of the rest.
+  #
+  # So a refusal is at most the path (one bounded segment per level of the host's schema) plus
+  # @names_max bounded names. The test that holds this asserts byte_size/1 on the whole
+  # refusal, with keys that are long in bytes and short in graphemes.
   @segment_max 32
   @names_max 64
 
@@ -450,19 +461,35 @@ defmodule BeamMCP.Schema do
   defp segment(key, ""), do: short(key)
   defp segment(key, acc), do: acc <> "." <> short(key)
 
-  # The first @segment_max characters, then "…" when anything was cut. String.slice/3 walks
-  # only what it returns, so a long key costs no more than a short one here.
+  # The first @segment_max code points, then "…" when anything was cut. The walk stops at the
+  # cut, so a long key costs no more than a short one.
   defp short(key) do
-    case String.slice(key, 0, @segment_max) do
-      ^key -> key
-      cut -> cut <> "…"
+    case prefix_size(key, @segment_max, 0) do
+      :whole -> key
+      size -> binary_part(key, 0, size) <> "…"
     end
   end
 
-  defp names(path, keys) do
+  # The size in bytes of the first `left` code points, or :whole when the key has no more than
+  # that. A byte that is not UTF-8 counts as one code point of one byte: a decoded request
+  # carries none, and validate/2 called with one still gets a bounded answer.
+  defp prefix_size(<<>>, _left, _size), do: :whole
+  defp prefix_size(_rest, 0, size), do: size
+
+  defp prefix_size(<<point::utf8, rest::binary>>, left, size),
+    do: prefix_size(rest, left - 1, size + byte_size(<<point::utf8>>))
+
+  defp prefix_size(<<_byte, rest::binary>>, left, size),
+    do: prefix_size(rest, left - 1, size + 1)
+
+  # " in <path>" for a refusal that lists names under a path; nothing at the top level, where
+  # the refusal reads as it always has.
+  defp within([]), do: ""
+  defp within(path), do: " in " <> label(path)
+
+  defp names(keys) do
     {shown, rest} = Enum.split(keys, @names_max)
-    prefix = if path == [], do: "", else: label(path) <> "."
-    listed = Enum.map_join(shown, ", ", &(prefix <> short(&1)))
+    listed = Enum.map_join(shown, ", ", &short/1)
 
     case length(rest) do
       0 -> listed

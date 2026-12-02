@@ -11,6 +11,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A refusal could still be over a hundred times the size of the request** (since `0.10.1`;
+  the `1.0.1` fix did not hold for this input). `1.0.1` cut each key a refusal shows to 32
+  characters with `String.slice/3`, which counts graphemes, and a grapheme has no size limit:
+  a letter followed by any number of combining marks is one. A key built that way came back
+  whole, once in the path and again before every one of up to 64 names, so a 1 MB `tools/call`
+  body drew a 128 MB refusal (measured on `1.0.1`: 1,000,993 bytes in, 128,001,239 out, in
+  about half a second). A key is now cut at 32 code points, which is at most 128 bytes, and
+  the path is written once per refusal, not once per name. Measured: the same request now
+  draws 1,123 bytes, and the largest refusal any request drew is under 27 KB (64 names made of
+  control characters, which JSON writes as six bytes each, under a schema three objects
+  deep). The tests assert the size in bytes, with keys that are long in bytes and short in
+  graphemes; the `1.0.1` test used an ASCII key, where the two units agree. The text of the
+  refusal changes with it: `unknown properties: a.x, a.y` now reads
+  `unknown properties in a: x, y`. A refusal at the top level reads as before.
+- **A refused `resources/read` or `prompts/get` spelled the client's own uri or name twice**,
+  in the message and again in `data`, so the refusal was twice the request. It is now in
+  `data` only: `Resource not found`, as the specification's example reads, and
+  `Invalid params: unknown prompt`.
+
 ## [1.0.1] - 2026-11-30
 
 Fixes from a security pass over `1.0.0` (four independent review lanes over
