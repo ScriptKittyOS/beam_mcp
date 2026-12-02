@@ -214,11 +214,34 @@ defmodule BeamMCP.Transport.Stdio do
       :eof ->
         :ok
 
+      # An id is a string or an integer (the rule and its reasons are on the core's first
+      # clause for a message). Refused here as well, so that no path of this loop, the
+      # fault path below included, answers with a value that is not an id.
+      {:ok, %{"id" => id}} when not (is_binary(id) or is_integer(id)) ->
+        write_message(error(nil, -32_600, "Invalid Request: id must be a string or an integer"))
+        loop(server, state)
+
       {:ok, %{} = message} ->
         {next_state, response} = answer(server, state, message)
 
-        if response do
-          write_message(response)
+        cond do
+          response ->
+            write_message(response)
+
+          # A REQUEST IS ANSWERED. A message with an id and a method is one. The core
+          # answers every request; a module passed as `:server` that returns none for one
+          # has a fault, and its client is told so rather than left waiting on a line that
+          # is not coming. A notification, and a client's own response, get no line.
+          is_map_key(message, "id") and is_map_key(message, "method") ->
+            report(
+              "#{inspect(server)}.handle_message/2 returned no response to a request; " <>
+                "it is answered -32603"
+            )
+
+            write_message(error(message["id"], -32_603, "Internal error"))
+
+          true ->
+            :ok
         end
 
         if server.shutdown?(next_state) do
@@ -259,7 +282,7 @@ defmodule BeamMCP.Transport.Stdio do
     server.handle_message(state, message)
   catch
     kind, reason ->
-      report(Exception.format(kind, reason, BeamMCP.Stacktrace.arities(__STACKTRACE__)))
+      report(BeamMCP.Fault.line(kind, reason, __STACKTRACE__))
       {state, error(Map.get(message, "id"), -32_603, "Internal error")}
   end
 

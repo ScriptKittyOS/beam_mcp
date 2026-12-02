@@ -122,6 +122,9 @@ defmodule BeamMCP.Server do
   `params._meta` is served under that revision, and the capabilities are the ones it carries
   there (`2026-07-28` requires them); a request with no `_meta` is served under `2025-11-25`,
   whatever `initialize` negotiated, and its capabilities are the ones `initialize` declared.
+  A request that carries `_meta` never reads those: with no capabilities in its own `_meta`
+  it has `nil` (until 1.0.2 it was handed the session's). A second `initialize` is accepted
+  and replaces what the first declared; one that declares no capabilities leaves `nil`.
   A capabilities value that is not an object is `nil`. Everything in this map is the client's
   word, unverified: authorise on the host's own evidence (the transport's `authorize` hook),
   never on `meta`. Later fields join this map at a minor release, so a host matches the keys it
@@ -140,6 +143,7 @@ defmodule BeamMCP.Server do
           shutdown?: boolean(),
           catalog: module(),
           supported_versions: [String.t(), ...],
+          legacy?: boolean(),
           tools_cache_scope: String.t(),
           tools_ttl_ms: non_neg_integer(),
           resources_cache_scope: String.t(),
@@ -164,9 +168,20 @@ defmodule BeamMCP.Server do
 
   @doc """
   One message in, the next state and one response out -- or `nil` where the protocol defines
-  no reply (a notification), the `{state, nil}` shape `handle_message/2` returns. A batch (a
-  list) is refused by the core; a wrapper decides its own answer to one. The shape is
-  `handle_message/2`'s.
+  no reply (a notification), the `{state, nil}` shape `handle_message/2` returns. The shape
+  is `handle_message/2`'s. Called directly, the core refuses a batch (a list); through a
+  transport no batch arrives: both refuse a body that is not one JSON object first.
+
+  The core's checks on a message (the `jsonrpc` member, where `_meta` sits) are made by the
+  core: a message a module answers without handing it on has passed only what that module
+  checks. On stdio, if this raises, the loop answers `-32603` and goes on with the state from
+  before the message, so a module that changes its state and then faults keeps the change
+  only if it catches the fault itself.
+
+  A request, which is a message with an `id` and a `method`, is answered. The core answers
+  every one; a module that returns `nil` for one is answered for by the transport, `-32603`
+  with the request's id, and the fault is logged. Both transports refuse a message whose `id`
+  is not a string or an integer before this is called.
   """
   @callback handle_message(state, message :: map() | list()) :: {state, map() | nil}
             when state: term()
@@ -245,6 +260,10 @@ defmodule BeamMCP.Server do
       # refuses 2025-11-25 on every POST, so it passes [2026-07-28]): advertising a revision
       # the transport will not serve is the opposite of honesty. Dual-era is a stdio fact.
       supported_versions: Keyword.get(opts, :supported_versions, @supported_versions),
+      # Whether 2025-11-25 is among them, kept beside the list so a clause head can read it:
+      # a request that names no revision is that revision's, and is served only if it is
+      # advertised (see the clause that refuses one).
+      legacy?: @legacy_version in Keyword.get(opts, :supported_versions, @supported_versions),
       # 2026-07-28 requires ttlMs and cacheScope on tools/list results. Neither is the
       # package's to invent: ttlMs is a freshness hint about a catalog the host owns, and
       # cacheScope is a disclosure decision -- "public" lets shared intermediaries cache a
@@ -275,6 +294,27 @@ defmodule BeamMCP.Server do
   def handle_message(state, messages) when is_list(messages) do
     {state,
      error(nil, -32_600, "Batch requests are not supported at any supported protocol version")}
+  end
+
+  # WHAT AN ID IS. MCP's request id is a string or an integer: "Requests MUST include a string
+  # or integer ID", "unlike base JSON-RPC, the ID MUST NOT be null", and `RequestId` is
+  # `["string", "integer"]` in the schema of both revisions. Until 1.0.2 nothing here read the
+  # id's type: a `tools/call` with `"id": null`, or with an object for an id, ran the tool and
+  # was answered with that id. JSON-RPC readers take a null id for a notification, so a hop
+  # in front that did saw a message nothing would answer, and the tool ran behind it.
+  #
+  # A number written with a fraction or an exponent is not an id either, `1.0` included: the
+  # reader holds it as a float, a float does not hold every integer, and an answer must carry
+  # the id that was sent. (JSON Schema counts `1.0` an integer; the specification's own words
+  # are "string or integer", and that is the reading taken.)
+  #
+  # This clause is ahead of every other, the `_meta` position rule included, so that nothing
+  # is done for, and nothing is answered with, a value that is not an id. The answer's id is
+  # null, as JSON-RPC has it for a request whose id could not be read. Both transports refuse
+  # the same message before it gets here; this is for a caller that reaches the core its own
+  # way.
+  def handle_message(state, %{"id" => id}) when not (is_binary(id) or is_integer(id)) do
+    {state, error(nil, -32_600, "Invalid Request: id must be a string or an integer")}
   end
 
   # WHERE _meta LIVES. `JSONRPCRequest` has no `_meta`; the request's `_meta` is
@@ -331,28 +371,53 @@ defmodule BeamMCP.Server do
     # value itself is judged below exactly as before.
     requested =
       case message do
-        %{"params" => %{} = params} -> Map.get(params, "protocolVersion") || @legacy_version
+        %{"params" => %{} = params} -> Map.get(params, "protocolVersion", @legacy_version)
         _ -> @legacy_version
       end
 
-    if requested in state.supported_versions do
-      response =
-        result(id, %{
-          "protocolVersion" => requested,
-          "capabilities" => @capabilities,
-          "serverInfo" => %{"name" => state.server_name, "version" => @server_version}
-        })
+    cond do
+      # A VERSION IS A STRING. One that is anything else is not a version this server lacks;
+      # it is a malformed request, and `-32022` would have to name it in `requested`, which
+      # the schema says is a string (until 1.0.2 a null in `params._meta` was answered
+      # `"requested": null`, and a null here was read as no version given).
+      not is_binary(requested) ->
+        {state, error(id, -32_602, "Invalid params: protocolVersion must be a string")}
 
-      capabilities =
-        case message do
-          %{"params" => %{"capabilities" => %{} = caps}} -> caps
-          _ -> nil
-        end
+      # A server that advertises no initialization-based revision has no handshake to
+      # give, whatever version this one asks for (it could ask for 2026-07-28, which is
+      # advertised and has none). The refusal names what is served, as the revision asks of
+      # a modern-only server: a legacy client has no other way to learn it.
+      # The message says which revision is the one not served: `requested` may itself be
+      # in `supported`, and the pair alone would read as a contradiction.
+      @legacy_version not in state.supported_versions ->
+        {state,
+         unsupported_version(
+           state,
+           id,
+           requested,
+           "Unsupported protocol version: initialize is the handshake of " <>
+             "#{@legacy_version}, which this server does not serve"
+         )}
 
-      client = %{capabilities: capabilities}
-      {%{state | initialized?: true, client: client}, response}
-    else
-      {state, unsupported_version(state, id, requested)}
+      requested in state.supported_versions ->
+        response =
+          result(id, %{
+            "protocolVersion" => requested,
+            "capabilities" => @capabilities,
+            "serverInfo" => %{"name" => state.server_name, "version" => @server_version}
+          })
+
+        capabilities =
+          case message do
+            %{"params" => %{"capabilities" => %{} = caps}} -> caps
+            _ -> nil
+          end
+
+        client = %{capabilities: capabilities}
+        {%{state | initialized?: true, client: client}, response}
+
+      true ->
+        {state, unsupported_version(state, id, requested)}
     end
   end
 
@@ -378,7 +443,12 @@ defmodule BeamMCP.Server do
     # A revision the server does not ADVERTISE is not served either, whatever the core could
     # do: the HTTP transport narrows the list to 2026-07-28 and refuses the rest by header
     # before this is reached; a host that narrows it on stdio gets the same refusal here.
-    case if(version in state.supported_versions, do: version, else: :unadvertised) do
+    # A version that is not a string is not a revision at all (see the `initialize` clause).
+    case advertised(state, version) do
+      :not_a_string ->
+        {state,
+         error(id, -32_602, "Invalid params: params._meta #{@version_meta_key} must be a string")}
+
       @modern_version ->
         # ping was removed in 2026-07-28. The legacy handler below must not be inherited by a
         # request that declared the modern revision.
@@ -441,7 +511,40 @@ defmodule BeamMCP.Server do
     {state, error(id, -32_602, "Invalid params: params._meta must be an object")}
   end
 
-  def handle_message(state, %{"jsonrpc" => "2.0", "method" => "notifications/initialized"}) do
+  # A REQUEST THAT NAMES NO REVISION IS 2025-11-25's, and everything below this clause serves
+  # it as such. Until 1.0.2 `supported_versions` narrowed only what a request could NAME: on
+  # a server advertising 2026-07-28 alone, a request with no `_meta` was still served under
+  # 2025-11-25, and `ping` was answered. Now it is refused for the `_meta` the advertised
+  # revision requires on every request, which is the modern error a modern client reads.
+  #
+  # Three things reach the clauses below all the same. A request the versioned clause above
+  # is serving (it re-enters here with the `_meta` taken off and `request` set): that one
+  # named its revision. `shutdown`, which is this package's own and ends a stdio loop at
+  # either era. And a state without the field this reads, built by hand or held from before
+  # it existed, which is served as it was.
+  def handle_message(%{legacy?: false} = state, %{
+        "jsonrpc" => "2.0",
+        "id" => id,
+        "method" => method
+      })
+      when is_binary(method) and method != "shutdown" and
+             (not is_map_key(state, :request) or :erlang.map_get(:request, state) == nil) do
+    {state,
+     error(
+       id,
+       -32_602,
+       "Invalid params: params._meta with #{@version_meta_key} is required on every " <>
+         "request: this server does not serve #{@legacy_version}"
+     )}
+  end
+
+  # A NOTIFICATION HAS NO ID. `notifications/initialized` and `exit` (below) are notifications,
+  # and their clauses return no response. Until 1.0.2 they matched a message that carried an
+  # id as well, so a request by either name was acted on and never answered. With an id the
+  # message is a request, and there is no request by that name: it falls through to method
+  # not found, which answers it.
+  def handle_message(state, %{"jsonrpc" => "2.0", "method" => "notifications/initialized"} = m)
+      when not is_map_key(m, "id") do
     {%{state | initialized?: true}, nil}
   end
 
@@ -591,7 +694,8 @@ defmodule BeamMCP.Server do
     {%{state | shutdown?: true}, result(id, %{})}
   end
 
-  def handle_message(state, %{"jsonrpc" => "2.0", "method" => "exit"}) do
+  def handle_message(state, %{"jsonrpc" => "2.0", "method" => "exit"} = notification)
+      when not is_map_key(notification, "id") do
     {%{state | shutdown?: true}, nil}
   end
 
@@ -921,8 +1025,13 @@ defmodule BeamMCP.Server do
   # (2026-07-28 requires it, with the capabilities inside), else the session's (initialize).
   # A request without _meta is served under 2025-11-25 semantics whatever initialize
   # negotiated (it never reaches the versioned clause), so that is the revision it is told.
-  defp request_context(%{request: %{meta: meta, protocol_version: version}} = state) do
-    caps = Map.get(meta, @capabilities_meta_key, session_capabilities(state))
+  #
+  # A request that carried _meta is served statelessly, so nothing of the session reaches
+  # it: with no capabilities key of its own it has nil. Until 1.0.2 the session's were the
+  # default here, and a request that named 2025-11-25 in _meta without the key was handed
+  # what an earlier initialize had declared.
+  defp request_context(%{request: %{meta: meta, protocol_version: version}}) do
+    caps = Map.get(meta, @capabilities_meta_key)
     %{meta: meta, client_capabilities: object_or_nil(caps), protocol_version: version}
   end
 
@@ -1087,12 +1196,6 @@ defmodule BeamMCP.Server do
         do: {atom, to_json_value(value)}
   end
 
-  defp exception_message(exception) do
-    Exception.message(exception)
-  rescue
-    _ -> "(message unavailable)"
-  end
-
   defp declared_atoms(schema) do
     schema
     |> Map.get("properties", %{})
@@ -1106,13 +1209,15 @@ defmodule BeamMCP.Server do
   # A struct is not a plain map: Map.new/2 on one goes through Enumerable, which a struct does
   # not implement, so a host's `{:error, %RuntimeError{}}` or a DateTime in a result crashed
   # the request, and the log line carried the inspected struct (a review lane). So a struct is
-  # encoded by rule: an exception is its type and message; a calendar value is its ISO 8601
-  # text; any other struct is its type alone, never its fields, because a struct's fields are
-  # not known to be meant for the wire (a host's encoder may hide some). A host that wants a
-  # struct's fields sent returns a map.
-  defp to_json_value(%type{} = struct) when is_exception(struct),
-    do: %{"type" => inspect(type), "message" => exception_message(struct)}
-
+  # encoded by rule: a calendar value is its ISO 8601 text; any other struct is its type
+  # alone, never its fields, because a struct's fields are not known to be meant for the wire
+  # (a host's encoder may hide some). A host that wants a struct's fields sent returns a map.
+  #
+  # An exception is a struct like any other here: its type, and not its message. In 1.0.1 the
+  # message was sent with it, and a message is written by whatever raised the exception: the
+  # standard ones print the term they failed on, so `{:error, %KeyError{}}` out of a
+  # `Map.fetch!/2` on the host's own data sent that data to the client. A host that wants a
+  # message sent returns a string or a map, which it wrote on purpose.
   defp to_json_value(%Date{} = value), do: Date.to_iso8601(value)
   defp to_json_value(%Time{} = value), do: Time.to_iso8601(value)
   defp to_json_value(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
@@ -1141,13 +1246,18 @@ defmodule BeamMCP.Server do
   defp to_json_value(value) when is_atom(value), do: Atom.to_string(value)
   defp to_json_value(value), do: value
 
-  defp unsupported_version(state, id, requested) do
+  defp advertised(_state, version) when not is_binary(version), do: :not_a_string
+
+  defp advertised(state, version),
+    do: if(version in state.supported_versions, do: version, else: :unadvertised)
+
+  defp unsupported_version(state, id, requested, message \\ "Unsupported protocol version") do
     %{
       "jsonrpc" => "2.0",
       "id" => id,
       "error" => %{
         "code" => -32_022,
-        "message" => "Unsupported protocol version",
+        "message" => message,
         "data" => %{"supported" => state.supported_versions, "requested" => requested}
       }
     }

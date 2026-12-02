@@ -221,7 +221,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     # One writer: BeamMCP.JSON.encode!/2 hands Jason sorted maps, so the wire's bytes do not
     # depend on a map's hash order (test/beam_mcp/wire_bytes_test.exs).
     # No reader: from 1.0.2 the wire is read by OTP's `:json`, below.
-    Jason => [encode!: 2],
+    # encode/2, not encode!/2: the writer raises the refusal itself, with the encoder's
+    # quote of the refused bytes taken out of the message.
+    Jason => [encode: 2],
     # The reader of every body (BeamMCP.JSON.decode/1). It builds binaries, numbers, lists and
     # maps from the bytes it is given and makes no atom from them.
     :json => [decode: 3],

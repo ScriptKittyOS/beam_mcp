@@ -126,6 +126,57 @@ defmodule BeamMCP.RequestContextTest do
     assert opts[:mcp].protocol_version == @legacy
   end
 
+  # A request that names its revision in `params._meta` is served statelessly, and its
+  # capabilities are its own. Until 1.0.2 one that carried no capabilities key was handed the
+  # ones an earlier `initialize` declared: a request served "with no session" read the
+  # session. (2026-07-28 requires the key, so this is a request naming 2025-11-25.)
+  test "a request that carries _meta gets its own capabilities or nil, never the session's" do
+    {state, _} =
+      Server.handle_message(server(), %{
+        "jsonrpc" => "2.0",
+        "id" => 0,
+        "method" => "initialize",
+        "params" => %{"protocolVersion" => @legacy, "capabilities" => %{"sampling" => %{}}}
+      })
+
+    {_state, _} = call(state, 1, %{@vkey => @legacy})
+    assert_receive {:dispatched, opts}
+    assert opts[:mcp].client_capabilities == nil
+
+    {_state, _} = call(state, 2, %{@vkey => @legacy, @ckey => %{"roots" => %{}}})
+    assert_receive {:dispatched, opts}
+    assert opts[:mcp].client_capabilities == %{"roots" => %{}}
+
+    # The control: a request with no _meta is the session's, as before.
+    {_state, _} = call(state, 3, nil)
+    assert_receive {:dispatched, opts}
+    assert opts[:mcp].client_capabilities == %{"sampling" => %{}}
+  end
+
+  test "a second initialize is accepted and replaces what the first declared" do
+    init = fn state, params ->
+      {state, %{"result" => _}} =
+        Server.handle_message(state, %{
+          "jsonrpc" => "2.0",
+          "id" => 0,
+          "method" => "initialize",
+          "params" => Map.put(params, "protocolVersion", @legacy)
+        })
+
+      state
+    end
+
+    state = init.(server(), %{"capabilities" => %{"sampling" => %{}}})
+    state = init.(state, %{"capabilities" => %{"elicitation" => %{}}})
+    {_state, _} = call(state, 1, nil)
+    assert_receive {:dispatched, opts}
+    assert opts[:mcp].client_capabilities == %{"elicitation" => %{}}
+
+    {_state, _} = call(init.(state, %{}), 2, nil)
+    assert_receive {:dispatched, opts}
+    assert opts[:mcp].client_capabilities == nil
+  end
+
   test "a capabilities value that is not an object reaches dispatch as nil" do
     {_state, _} = call(server(), 1, %{@vkey => @modern, @ckey => "x"})
     assert_receive {:dispatched, opts}

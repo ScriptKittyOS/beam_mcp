@@ -111,6 +111,32 @@ defmodule BeamMCP.Connectome.ObservedTest do
       assert Observed.size(never) == 0
     end
 
+    # A read looks the table up by name and then reads it, and the collector can die between
+    # the two: the read then raised ArgumentError where the spec promises a refusal (4 of
+    # 200,000 reads with the collector killed every millisecond, measured on 1.0.1). A table
+    # by that name which cannot be read stands in for the table that has just gone: the same
+    # lookup succeeds and the same read raises, every time.
+    test "a table that cannot be read is the not-started case for every reader, never a raise" do
+      name = :"#{__MODULE__}.unreadable"
+      parent = self()
+
+      owner =
+        spawn(fn ->
+          :ets.new(name, [:set, :private, :named_table])
+          send(parent, :ready)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :ready
+      on_exit(fn -> Process.exit(owner, :kill) end)
+      assert :ets.whereis(name) != :undefined
+
+      assert Observed.snapshot(name) == {:error, :not_started}
+      assert Observed.rows(name) == []
+      assert Observed.latency(name) == %{}
+      assert Observed.size(name) == 0
+    end
+
     test "a started collector that has seen no calls is an empty graph, distinct from the refusal" do
       {name, _pid} = start_collector()
       assert {:ok, %Graph{nodes: [], edges: []}} = Observed.snapshot(name)
