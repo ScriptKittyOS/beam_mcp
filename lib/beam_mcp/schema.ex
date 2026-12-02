@@ -237,36 +237,52 @@ defmodule BeamMCP.Schema do
   defp compile_property({name, sub}), do: {name, compile_patterns(sub)}
 
   # The value against the schema. `path` is the property path so far, innermost last.
+  #
+  # The order is by cost. The type is one test. The size keywords are a count. Everything after
+  # them walks the value: `enum` and `const` compare the whole of it, the shape checks descend
+  # into it. So a bound the host wrote (`maxItems`, `maxLength`, `maxProperties`) is read before
+  # the work it was written to prevent, and a value over it is refused at the cost of counting.
   defp check(value, schema, path) do
     with :ok <- check_type(value, Map.get(schema, "type"), path),
+         :ok <- check_size(value, schema, path),
          :ok <- check_enum(value, schema, path),
          :ok <- check_const(value, schema, path) do
       check_shape(value, schema, path)
     end
   end
 
+  defp check_size(value, schema, path) when is_map(value),
+    do: check_count(map_size(value), schema, "Properties", "properties", path)
+
+  defp check_size(value, schema, path) when is_list(value),
+    do: check_count(length(value), schema, "Items", "items", path)
+
+  # A string is counted only when the schema bounds its length: the count reads every byte.
+  defp check_size(value, schema, path) when is_binary(value) do
+    if is_map_key(schema, "minLength") or is_map_key(schema, "maxLength"),
+      do: check_count(code_points(value), schema, "Length", "characters", path),
+      else: :ok
+  end
+
+  defp check_size(_value, _schema, _path), do: :ok
+
   defp check_shape(value, schema, path) when is_map(value) do
     properties = Map.get(schema, "properties", %{})
 
     with :ok <- check_required(value, Map.get(schema, "required", []), path),
-         :ok <- check_additional(value, properties, schema, path),
-         :ok <- check_count(map_size(value), schema, "Properties", "properties", path) do
+         :ok <- check_additional(value, properties, schema, path) do
       check_properties(value, properties, path)
     end
   end
 
   defp check_shape(value, schema, path) when is_list(value) do
-    with :ok <- check_count(length(value), schema, "Items", "items", path),
-         :ok <- check_unique(value, schema, path) do
+    with :ok <- check_unique(value, schema, path) do
       check_items(value, Map.get(schema, "items"), path)
     end
   end
 
-  defp check_shape(value, schema, path) when is_binary(value) do
-    with :ok <- check_count(code_points(value), schema, "Length", "characters", path) do
-      check_pattern(value, Map.get(schema, "pattern"), path)
-    end
-  end
+  defp check_shape(value, schema, path) when is_binary(value),
+    do: check_pattern(value, Map.get(schema, "pattern"), path)
 
   defp check_shape(value, schema, path) when is_number(value),
     do: check_range(value, schema, path)
@@ -382,8 +398,13 @@ defmodule BeamMCP.Schema do
 
   defp check_enum(value, schema, path) do
     case Map.fetch(schema, "enum") do
+      # The client's value is put in its JSON form once, not once per allowed entry: the form
+      # is a copy of the whole value, and an `enum` of a thousand entries against a 1 MB value
+      # was a thousand copies (6.6 s for one request, measured).
       {:ok, allowed} ->
-        if Enum.any?(allowed, &(json_form(&1) === json_form(value))),
+        form = json_form(value)
+
+        if Enum.any?(allowed, &(json_form(&1) === form)),
           do: :ok,
           else: {:error, "#{label(path)} must be one of: #{join(allowed)}"}
 

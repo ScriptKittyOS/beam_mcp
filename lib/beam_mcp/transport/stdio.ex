@@ -220,6 +220,9 @@ defmodule BeamMCP.Transport.Stdio do
   defp refusal({:duplicate_key, key}),
     do: error(nil, -32_600, "Request body repeats a key: duplicate key #{inspect(key)}")
 
+  defp refusal({:number_too_long, max}),
+    do: error(nil, -32_600, "Request body carries a number longer than #{max} characters")
+
   # A size refusal is -32600, as the HTTP transport's is: one vector, one code on every
   # transport. Only bytes that are not JSON are a parse error.
   defp refusal(:frame_too_large),

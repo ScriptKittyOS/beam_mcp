@@ -35,6 +35,14 @@ defmodule BeamMCP.JSON do
 
   @max_depth 64
 
+  # The longest number a body may carry, in characters: its digits, and the sign in front of
+  # them. Jason refuses an integer past 1,024 characters from 1.4.1 on, by an application
+  # environment value a host can raise, and as a parse error; before 1.4.1 it decoded an integer
+  # of any length, and turning a million digits into an integer and back into text is quadratic
+  # (about 7 s for one 1 MB request, measured on Jason 1.4.0). This bound is the package's own, read in
+  # the same walk as the nesting, so it holds whatever the decoder is or is configured to do.
+  @max_number 1_024
+
   @doc "The deepest nesting a body may carry: `#{@max_depth}` levels."
   @spec max_depth() :: pos_integer()
   def max_depth, do: @max_depth
@@ -46,6 +54,11 @@ defmodule BeamMCP.JSON do
   depth. Those two reasons are promised; every other reason (a parse error) is unspecified:
   it is the decoder's, today Jason's, and the decoder may change (OTP's `:json` was measured
   2.3 to 2.6 times faster on bodies near the 1 MiB cap), so match `{:error, _}` for it.
+
+  A number longer than #{@max_number} characters (a run of digits, with the sign in front of
+  it) is refused in the same walk, before the decoder runs, with
+  `{:error, {:number_too_long, #{@max_number}}}`. A run in a fraction or an exponent counts as
+  one in an integer does. That reason is among the unspecified ones in this release.
 
   Repeated keys are refused rather than resolved because two parsers resolve them two ways:
   Jason keeps the first, most others the last. A hop in front of this server that routes on
@@ -110,6 +123,7 @@ defmodule BeamMCP.JSON do
 
   defp bound(:ok), do: :ok
   defp bound({:too_deep, depth}), do: {:error, {:nesting, depth, @max_depth}}
+  defp bound(:number_too_long), do: {:error, {:number_too_long, @max_number}}
 
   # Ordered objects to maps, refusing the first repeated key met. The key set per object is
   # the map being built: equal keys in different objects are two keys.
@@ -154,7 +168,22 @@ defmodule BeamMCP.JSON do
   defp nesting(<<?], rest::binary>>, depth, max), do: nesting(rest, depth - 1, max)
   defp nesting(<<?}, rest::binary>>, depth, max), do: nesting(rest, depth - 1, max)
   defp nesting(<<?", rest::binary>>, depth, max), do: in_string(rest, depth, max)
+
+  defp nesting(<<c, rest::binary>>, depth, max) when c in ?0..?9 or c == ?-,
+    do: number(rest, depth, max, 1)
+
   defp nesting(<<_, rest::binary>>, depth, max), do: nesting(rest, depth, max)
+
+  # A run of digits outside a string, counted from its sign or its first digit. The digit that
+  # would pass the bound ends the walk, so nothing past it is read and the decoder never sees
+  # the number. Any other byte ends the run and is read again as what it is.
+  defp number(<<c, _::binary>>, _depth, _max, n) when c in ?0..?9 and n >= @max_number,
+    do: :number_too_long
+
+  defp number(<<c, rest::binary>>, depth, max, n) when c in ?0..?9,
+    do: number(rest, depth, max, n + 1)
+
+  defp number(rest, depth, max, _n), do: nesting(rest, depth, max)
 
   # Inside a string a bracket is text; a backslash skips the byte it escapes, so an escaped
   # quote does not end the string. An unterminated string reaches the end of the body, which

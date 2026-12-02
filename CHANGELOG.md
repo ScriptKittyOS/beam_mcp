@@ -31,6 +31,25 @@ All notable changes to this project are documented here. The format follows
   in the message and again in `data`, so the refusal was twice the request. It is now in
   `data` only: `Resource not found`, as the specification's example reads, and
   `Invalid params: unknown prompt`.
+- **An `enum` was compared by copying the client's value once for every allowed entry.** With
+  no `type` beside it, a 1 MB array against an `enum` of 1,000 entries cost 6.8 s of CPU for
+  one request (measured on `1.0.1`; 698 ms against 100 entries). The value is now put in its
+  comparable form once: the same two requests cost 20 ms and under a millisecond. The size
+  keywords (`maxItems`, `maxLength`, `maxProperties` and their minimums) are now read before
+  `enum`, `const` and the walk into the value, so a bound a host wrote is read before the work
+  it was written to prevent. A value that breaks a size keyword and another keyword at once is
+  now refused for its size, where it was refused for the other.
+- **The length of a number was bounded only by the decoder, and only on some versions of it.**
+  Jason `1.4.0`, which the requirement `~> 1.4` admitted, decodes an integer of any length,
+  and a million digits cost seconds of CPU for one request; from `1.4.1` Jason refuses past
+  1,024, as a parse error and by a setting a host can raise. The requirement is now
+  `~> 1.4 and >= 1.4.1`, and the walk that bounds nesting also refuses a number longer than
+  1,024 characters (its digits and its sign) before the decoder runs: `-32600`, "Request body
+  carries a number longer than 1024 characters", `400` over HTTP, on both transports. A run of
+  digits in a fraction or an exponent counts as one in an integer does, so a number with more
+  than 1,024 digits after the point, decoded until now, is refused.
+  `BeamMCP.JSON.decode/1` returns `{:error, {:number_too_long, 1024}}` for it; that reason is
+  among the unspecified ones in this release.
 
 ## [1.0.1] - 2026-11-30
 

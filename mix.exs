@@ -128,7 +128,7 @@ defmodule BeamMCP.MixProject do
 
   defp deps do
     [
-      {:jason, "~> 1.4"},
+      {:jason, "~> 1.4 and >= 1.4.1"},
       # The dispatch path emits `[:beam_mcp, :dispatch, :start | :stop | :exception]` through
       # this, the ecosystem's emission point. Required, not optional: an optional emission would
       # branch the hot path on whether a module is loaded, and that second path is one nobody

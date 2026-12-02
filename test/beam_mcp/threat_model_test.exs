@@ -247,6 +247,91 @@ defmodule BeamMCP.ThreatModelTest do
     end
   end
 
+  describe "a number longer than 1,024 characters is refused before the decoder runs" do
+    # Jason 1.4.0 decodes an integer of any length, and a million digits to an integer and back
+    # to text is quadratic. From 1.4.1 Jason refuses past 1,024, as a parse error and by a
+    # setting a host can raise. The bound here is the walk's own and names itself.
+    test "the jason requirement does not admit 1.4.0" do
+      {:jason, requirement} =
+        Enum.find_value(BeamMCP.MixProject.project()[:deps], fn
+          {:jason, requirement} -> {:jason, requirement}
+          {:jason, requirement, _opts} -> {:jason, requirement}
+          _ -> nil
+        end)
+
+      refute Version.match?("1.4.0", requirement)
+      assert Version.match?("1.4.1", requirement)
+      assert Version.match?("1.4.5", requirement)
+    end
+
+    test "1,024 digits are decoded, 1,025 are refused by name, and the sign counts" do
+      nines = &String.duplicate("9", &1)
+      body = &~s({"jsonrpc":"2.0","id":#{&1},"method":"tools/list"})
+
+      assert {:ok, %{"id" => id}} = BeamMCP.JSON.decode(body.(nines.(1_024)))
+      assert is_integer(id)
+      assert {:error, {:number_too_long, 1_024}} = BeamMCP.JSON.decode(body.(nines.(1_025)))
+
+      # Jason counts the sign in its own limit; so does the walk, so no number is left for
+      # the decoder to refuse as "not valid JSON".
+      assert {:ok, %{"id" => _}} = BeamMCP.JSON.decode(body.("-" <> nines.(1_023)))
+
+      assert {:error, {:number_too_long, 1_024}} =
+               BeamMCP.JSON.decode(body.("-" <> nines.(1_024)))
+    end
+
+    test "a run in a fraction or an exponent counts; digits inside a string do not" do
+      nines = &String.duplicate("9", &1)
+      too_long = {:error, {:number_too_long, 1_024}}
+
+      assert too_long == BeamMCP.JSON.decode("[0." <> nines.(1_025) <> "]")
+      assert too_long == BeamMCP.JSON.decode("[1e" <> nines.(1_025) <> "]")
+      assert too_long == BeamMCP.JSON.decode("[1e-" <> nines.(1_024) <> "]")
+      # The last value of the body, with nothing after it.
+      assert too_long == BeamMCP.JSON.decode(nines.(1_025))
+      # A run under the bound on each side of the point is two runs, not one of their sum.
+      assert {:ok, [_, _]} =
+               BeamMCP.JSON.decode("[0." <> nines.(1_000) <> ",123." <> nines.(1_000) <> "]")
+
+      assert {:ok, %{"s" => _}} = BeamMCP.JSON.decode(~s({"s":"#{nines.(5_000)}"}))
+      # An escaped quote does not end the string, so the digits after it are still text.
+      assert {:ok, %{"s" => _}} = BeamMCP.JSON.decode(~s({"s":"a\\"#{nines.(5_000)}"}))
+      assert {:ok, %{"s" => _}} = BeamMCP.JSON.decode(~s({"s":"-#{nines.(5_000)}"}))
+    end
+
+    test "a million digits are refused at the cost of the first 1,025" do
+      cost = fn digits ->
+        body = "[" <> String.duplicate("9", digits) <> "]"
+        {:reductions, before} = Process.info(self(), :reductions)
+        assert {:error, {:number_too_long, 1_024}} = BeamMCP.JSON.decode(body)
+        {:reductions, after_} = Process.info(self(), :reductions)
+        after_ - before
+      end
+
+      {small, large} = {cost.(2_000), cost.(1_000_000)}
+
+      assert large < 2 * small + 1_000,
+             "1,000,000 digits cost #{large} reductions, 2,000 cost #{small}"
+    end
+
+    @long_number ~s({"jsonrpc":"2.0","id":#{String.duplicate("9", 1_025)},"method":"ping"})
+
+    test "over HTTP it is -32600 and 400, naming the bound, not a parse error" do
+      conn = post(@long_number, "ping")
+      assert conn.status == 400
+      %{"error" => %{"code" => -32_600, "message" => message}} = Jason.decode!(conn.resp_body)
+      assert message == "Request body carries a number longer than 1024 characters"
+    end
+
+    test "over stdio it is -32600 naming the bound, and the loop keeps going" do
+      ping = ~s({"jsonrpc":"2.0","id":2,"method":"ping"})
+      [first, second] = drive_stdio(@long_number <> "\n" <> ping <> "\n") |> lines()
+      assert %{"error" => %{"code" => -32_600, "message" => message}} = first
+      assert message == "Request body carries a number longer than 1024 characters"
+      assert second["id"] == 2
+    end
+  end
+
   describe "the stdio loop under a hostile line or a host fault" do
     test "a host dispatch that raises, throws or exits is answered -32603 with the id, and the loop keeps going" do
       faults = [fn -> raise "boom SECRET=1" end, fn -> throw(:x) end, fn -> exit(:y) end]

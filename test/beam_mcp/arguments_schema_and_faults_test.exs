@@ -348,6 +348,69 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       assert large < 4_096
     end
 
+    # The work to refuse a value must not be the value's size times the schema's. `enum` and
+    # `const` compare the whole value, so the value is put in its comparable form once, and a
+    # size keyword the host wrote is read before either. Counted in reductions, not timed, so
+    # the answer is the same on a slow machine.
+    test "an enum costs one pass over the client's value, not one per allowed entry" do
+      schema = fn n ->
+        %{"type" => "object", "properties" => %{"mode" => %{"enum" => Enum.map(1..n, &"v#{&1}")}}}
+      end
+
+      arguments = %{"mode" => List.duplicate(0, 100_000)}
+
+      cost = fn n ->
+        {:reductions, before} = Process.info(self(), :reductions)
+        assert {:error, _} = BeamMCP.Schema.validate(arguments, schema.(n))
+        {:reductions, after_} = Process.info(self(), :reductions)
+        after_ - before
+      end
+
+      {one, hundred} = {cost.(1), cost.(100)}
+
+      assert hundred < 5 * one,
+             "100 allowed values cost #{Float.round(hundred / one, 1)} times one allowed value"
+    end
+
+    test "a size keyword is read before enum, const and the walk into the value" do
+      at = &%{"type" => "object", "properties" => %{"a" => &1}}
+      v = &BeamMCP.Schema.validate(%{"a" => &1}, at.(&2))
+
+      # Each value fails two keywords; the refusal is the size keyword's.
+      assert {:error, "a must have at most 2 items"} =
+               v.([1, 2, 3], %{"enum" => [[1]], "maxItems" => 2})
+
+      assert {:error, "a must have at most 2 items"} =
+               v.([1, 2, 3], %{"const" => [1], "maxItems" => 2})
+
+      assert {:error, "a must have at most 2 characters"} =
+               v.("abc", %{"enum" => ["x"], "maxLength" => 2})
+
+      assert {:error, "a must have at most 1 properties"} =
+               v.(%{"x" => 1, "y" => 2}, %{"const" => %{}, "maxProperties" => 1})
+
+      assert {:error, "a must have at most 1 properties"} =
+               v.(%{"x" => 1, "y" => 2}, %{"additionalProperties" => false, "maxProperties" => 1})
+
+      # And at the cost of the count: a list a hundred times longer costs the same to refuse.
+      cost = fn size ->
+        value = List.duplicate(%{"deep" => [1, 2, 3]}, size)
+        schema = at.(%{"maxItems" => 2, "enum" => [[1]], "items" => %{"type" => "object"}})
+        {:reductions, before} = Process.info(self(), :reductions)
+
+        assert {:error, "a must have at most 2 items"} =
+                 BeamMCP.Schema.validate(%{"a" => value}, schema)
+
+        {:reductions, after_} = Process.info(self(), :reductions)
+        after_ - before
+      end
+
+      {small, large} = {cost.(1_000), cost.(100_000)}
+
+      assert large < 5 * small + 5_000,
+             "refusing 100,000 items cost #{large} reductions, 1,000 cost #{small}"
+    end
+
     test "additionalProperties as a schema checks every undeclared property, naming its path" do
       schema = %{
         "type" => "object",
