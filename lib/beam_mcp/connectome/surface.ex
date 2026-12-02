@@ -59,6 +59,49 @@ defmodule BeamMCP.Connectome.Surface do
   a missing one is refused by name. Every sign the package writes is `:unset`
   (`docs/connectome.md`).
 
+  ## What a read costs, and building once
+
+  `read/2` and `call/2` build what they are asked for on every call, and keep nothing. A
+  declared build reads every beam in its scope and holds their call graph while it runs: one
+  read of this package's own 61 modules took 119 ms, one of a 629-module scope 1.2 s, and 64
+  reads of that scope at once took 16 s and 3.8 GiB at their peak (measured through a
+  listener; the table is on `docs/threat-model.md`). Nothing in this module bounds how many
+  run at once. A small request buys that work, so the surface belongs behind the HTTP
+  transport's `:authorize` hook, admitting only clients allowed to see the host's call graph,
+  and a host with more than a few such clients should not build per read.
+
+  The declared graph changes only when code is loaded. So build it once, when the
+  application starts, and serve what was kept:
+
+      # Once, at start (and again after a hot code load, if the host does those).
+      declared = [server: "my-app", apps: [:my_app], catalog: MyApp.Catalog]
+      {:ok, [contents]} = BeamMCP.Connectome.Surface.read("connectome://declared", declared: declared)
+      {:ok, %BeamMCP.Connectome.Declared.Result{graph: graph}} = BeamMCP.Connectome.Declared.build(declared)
+      :persistent_term.put({MyApp, :connectome}, %{contents: contents, graph: graph})
+
+      # Per read: no build.
+      def read_resource("connectome://declared"),
+        do: {:ok, [:persistent_term.get({MyApp, :connectome}).contents]}
+
+      def read_resource("connectome://diff" = uri) do
+        %{graph: declared} = :persistent_term.get({MyApp, :connectome})
+
+        with {:ok, observed} <- BeamMCP.Connectome.Observed.snapshot(MyApp.Collector),
+             {:ok, diff} <- BeamMCP.Connectome.Diff.run(declared, observed, window: window()),
+             {:ok, bytes} <- BeamMCP.Connectome.Diff.encode(diff),
+             do: {:ok, [%{uri: uri, text: bytes, mime_type: "application/json"}]}
+      end
+
+  The kept contents are the bytes `read/2` answers, and the diff from the kept graph is byte
+  for byte the diff `read/2` builds afresh; a test holds both. The store is the host's: this
+  package keeps no state between requests. `connectome://observed` needs no build; it is the
+  collector's snapshot.
+
+  A build that is interrupted leaves nothing behind. Its `:xref` server is watched by a
+  process that ends it if the caller dies first, so a client that goes away mid-read costs
+  the work done so far and no more (until 1.0.2 it left the server, and the scope's call
+  graph, for the life of the VM).
+
   ## Read-only, by construction and by test
 
   `read/2` and `call/2` build a graph, encode it and return; they write nothing -- not to the

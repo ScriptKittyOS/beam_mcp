@@ -128,6 +128,55 @@ defmodule BeamMCP.Connectome.SurfaceTest do
     end
   end
 
+  describe "a host that builds the declared graph once and serves what it kept" do
+    # The declared graph changes only when code is loaded, and a build reads every beam in
+    # its scope. The moduledoc shows a host keeping the contents (and the graph, for the diff)
+    # from one build at start. These are that recipe, held to the bytes read/2 answers.
+    test "the contents kept from one read are the contents every later read answers" do
+      assert {:ok, [kept]} = Surface.read("connectome://declared", declared: @declared)
+
+      for _ <- 1..3 do
+        assert {:ok, [^kept]} = Surface.read("connectome://declared", declared: @declared)
+      end
+
+      assert kept == %{
+               uri: "connectome://declared",
+               text: File.read!(@export),
+               mime_type: "application/json"
+             }
+    end
+
+    test "the diff from a kept graph is byte for byte the diff read/2 builds afresh", %{
+      collector: c
+    } do
+      # Once, at start.
+      assert {:ok, %Declared.Result{graph: declared}} = Declared.build(@declared)
+
+      # Per read: the collector's snapshot and the diff, and no build.
+      recipe = fn ->
+        with {:ok, observed} <- Observed.snapshot(c),
+             {:ok, diff} <- Diff.run(declared, observed, window: @window),
+             {:ok, bytes} <- Diff.encode(diff),
+             do: {:ok, [%{uri: "connectome://diff", text: bytes, mime_type: "application/json"}]}
+      end
+
+      fresh = Surface.read("connectome://diff", declared: @declared, observed: c, window: @window)
+      assert {:ok, [%{text: _}]} = fresh
+      assert recipe.() == fresh
+
+      # The observed graph moves; the kept declared graph still gives what a fresh build gives.
+      Observed.observe(c, {:server, "fx"}, {:tool, "fx", :echo}, :invoke, 3)
+      Observed.observe(c, {:tool, "fx", :echo}, {:module, Fx.Alpha}, :invoke, 1)
+
+      assert recipe.() ==
+               Surface.read("connectome://diff",
+                 declared: @declared,
+                 observed: c,
+                 window: @window
+               )
+    end
+  end
+
   describe "the tool" do
     test "the spec the moduledoc gives a host is one :observe read-only ToolSpec admitting exactly the three graph names, and lib/ holds none" do
       assert %ToolSpec{name: :connectome, command_class: :observe, mode: :read_only} =

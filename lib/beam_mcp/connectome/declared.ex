@@ -376,10 +376,10 @@ defmodule BeamMCP.Connectome.Declared do
 
   defp xref_code(modules, server, level, boundaries, opts) do
     allowlist = Keyword.get(opts, :dynamic_allowlist, [])
-    {:ok, ref} = :xref.start([])
-    :xref.set_default(ref, warnings: false, verbose: false)
+    ref = start_xref()
 
     try do
+      :xref.set_default(ref, warnings: false, verbose: false)
       {added, no_beam, no_debug_info} = add_modules(ref, modules)
       {:ok, calls} = :xref.q(ref, ~c"E")
       {:ok, unresolved} = :xref.q(ref, ~c"UC")
@@ -411,8 +411,64 @@ defmodule BeamMCP.Connectome.Declared do
          sources: [:xref | sources]
        }}
     after
-      :xref.stop(ref)
+      stop_xref(ref)
     end
+  end
+
+  # The xref server is a process, and it holds the scope's whole call graph. The `after` above
+  # stops it when the build returns or raises, and that is not enough: an `after` does not run
+  # in a process that is killed, and a request process is killed whenever its client goes away
+  # mid-request (a Bandit HTTP/2 stream does not trap exits). Until 1.0.2 each such request
+  # left its server behind for the life of the VM (300 aborted reads: 299 servers, 330 MiB).
+  #
+  # So the server is started by a keeper, a process whose only work is to watch the caller
+  # and end the server if the caller ends first. The keeper starts the server itself, so there
+  # is no instant at which a server exists and nothing watches the process it was started for.
+  # The caller is linked to neither: a link would put an `{:EXIT, _, :normal}` in the mailbox
+  # of a caller that traps exits after every build, and would kill one that does not whenever
+  # the server died, where today the caller sees an ordinary exit from its own call and the
+  # transport answers it as a fault. It is the HTTP transport's watchdog over again: what a
+  # request starts is watched by something that does not die with the request.
+  defp start_xref do
+    caller = self()
+    tag = make_ref()
+
+    {keeper, down} =
+      spawn_monitor(fn ->
+        watching = Process.monitor(caller)
+        {:ok, ref} = :xref.start([])
+        serving = Process.monitor(ref)
+        send(caller, {tag, ref})
+        keep_xref(caller, watching, ref, serving)
+      end)
+
+    receive do
+      {^tag, ref} ->
+        Process.demonitor(down, [:flush])
+        ref
+
+      {:DOWN, ^down, :process, ^keeper, reason} ->
+        :erlang.error({:xref_not_started, reason})
+    end
+  end
+
+  # The keeper waits for the first of two ends. The server's: the build stopped it, or it
+  # died; nothing is left to keep. The caller's, with the server still up: the caller was
+  # killed mid-build, and the server is killed too -- not stopped, because it may be deep in
+  # the call the dead caller made, and nobody is left to want its answer.
+  defp keep_xref(caller, watching, ref, serving) do
+    receive do
+      {:DOWN, ^serving, :process, ^ref, _reason} -> :ok
+      {:DOWN, ^watching, :process, ^caller, _reason} -> Process.exit(ref, :kill)
+    end
+  end
+
+  # A server that is already gone has nothing to stop. `:xref.stop/1` on a dead server exits,
+  # and from an `after` that exit would replace the build's own, which is the one to report.
+  defp stop_xref(ref) do
+    :xref.stop(ref)
+  catch
+    :exit, _ -> :ok
   end
 
   # Each module's beam is found on the code path by name -- `:code.get_object_code/1` -- so a

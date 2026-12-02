@@ -113,11 +113,18 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       binary_part: 3,
       binary_to_integer: 1,
       byte_size: 1,
+      # The declared build stops waiting on its keeper once the keeper has answered
+      # (Declared.start_xref/0, 1.0.2); flushed, so no `:DOWN` is left in a host's mailbox.
+      demonitor: 2,
       # A quarter of the bytes still wanted, as characters (Stdio.read_chars_upto/2).
       div: 2,
       element: 2,
       error: 1,
       error: 3,
+      # One process is ended by this package, and only this one: the `:xref` server a declared
+      # build started, killed by its keeper when the process that asked for the build has
+      # died (Declared.keep_xref/4, 1.0.2). The pid is the one `:xref.start/1` returned.
+      exit: 2,
       float_to_binary: 2,
       function_exported: 3,
       get_module_info: 2,
@@ -145,6 +152,8 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       self: 0,
       send: 2,
       spawn: 1,
+      # The keeper of a declared build's `:xref` server (Declared.start_xref/0, 1.0.2).
+      spawn_monitor: 1,
       system_time: 0,
       # `system_info(:otp_release)`: the stdio transport chooses how to read standard I/O by OTP
       # release, because OTP 27's device decodes UTF-8 whatever its mode (Stdio.byte_exact!/0).
@@ -323,6 +332,48 @@ defmodule BeamMCP.Boundary.PackageReachTest do
 
     assert strays == [] and unused == [],
            "modules named but neither called nor on the data list: #{inspect(Enum.sort(strays))}; listed as data, not named: #{inspect(unused)}"
+  end
+
+  # Every place the package starts a process, by the function it is written in, and what ends
+  # the process. An `after` is not an end: it does not run in a process that is killed, and a
+  # request process is killed when its client goes away. That left a watchdog per aborted
+  # stream until 0.10.1 and an `:xref` server per aborted connectome read until 1.0.2. So a
+  # process started here is watched by something that does not die with its starter, or is
+  # one the host starts and owns; a new start site fails this test until it says which.
+  @starters [:spawn, :spawn_link, :spawn_monitor, :spawn_opt, :spawn_request]
+  @process_starts [
+    # The keeper watches the build's caller and the server; the server is started by the
+    # keeper, so nothing is ever started that is not already watched.
+    {BeamMCP.Connectome.Declared, "start_xref/0", {:erlang, :spawn_monitor, 1}},
+    {BeamMCP.Connectome.Declared, "start_xref/0", {:xref, :start, 1}},
+    # The host's own child: linked to the supervisor the host puts it under.
+    {BeamMCP.Connectome.Observed, "start_link/1", {GenServer, :start_link, 3}},
+    # The one tracer, named, started on demand; it ends itself at its `max_duration_ms`, and
+    # its companion ends the trace session if the tracer is killed.
+    {BeamMCP.Connectome.Tracer, "start/1", {GenServer, :start, 3}},
+    {BeamMCP.Connectome.Tracer, "spawn_companion/4", {:erlang, :spawn, 1}},
+    # The HTTP/2 connection watchdog monitors the stream that armed it.
+    {BeamMCP.Transport.HTTP, "arm_watchdog_on/2", {:erlang, :spawn, 1}}
+  ]
+
+  test "every process the package starts is started in a listed place, and a bare spawn watches its starter",
+       %{edges: edges} do
+    starts =
+      for {{m, f, a}, {tm, tf, _} = to} <- edges,
+          (tm == :erlang and tf in @starters) or
+            (tm in [GenServer, Supervisor, Task, Agent, :gen_server, :proc_lib, :xref] and
+               tf in [:start, :start_link, :start_child, :async, :spawn_link, :start_monitor]),
+          do: {m, "#{f}/#{a}", to}
+
+    assert Enum.sort(starts) == Enum.sort(@process_starts)
+
+    # A spawned fun with no link has one way to learn its starter is gone: a monitor. xref
+    # files a fun's calls under the function the fun is written in, so the check is that the
+    # function which spawns also takes a monitor.
+    for {m, where, {:erlang, spawn, 1}} <- @process_starts, spawn in [:spawn, :spawn_monitor] do
+      monitors = for {{^m, f, a}, {:erlang, :monitor, 2}} <- edges, "#{f}/#{a}" == where, do: f
+      assert monitors != [], "#{inspect(m)}.#{where} spawns a process and takes no monitor"
+    end
   end
 
   test "the one atom made from a binary is made in Server.declared_atoms/1", %{edges: edges} do
