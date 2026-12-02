@@ -288,7 +288,9 @@ defmodule BeamMCP.Transport.Stdio do
 
   # Every refusal names its cause in the message and carries no data: an inspected term
   # would carry the client's own bytes back to it (a parse error's token) or an internal
-  # atom, and neither is the client's business.
+  # atom, and neither is the client's business. One exception, on purpose: a repeated key is
+  # named, because the client cannot find it otherwise, and `inspect/1` cuts it (a test holds
+  # the refusal under 64 KB in bytes for a key of any length).
   defp refusal({:nesting, _depth, max}),
     do: error(nil, -32_600, "Request body nests deeper than #{max} levels")
 

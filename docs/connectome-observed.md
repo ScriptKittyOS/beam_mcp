@@ -49,7 +49,11 @@ names; the package starts nothing. Running, it owns one ETS set and one handler 
 and `:exception`: a call that returned and a call that raised are both an attempt, and the
 edge is the attempt. An attempt is a `tools/call` that passed validation and reached the
 host's dispatch, whatever dispatch answered: one it refused with `{:error, :forbidden}`
-leaves an edge like any other. An edge says a call was made, not that the host allowed it. Each attempt is one row keyed by the edge's identity (the server node,
+leaves an edge like any other. An edge says a call was made, not that the host allowed it.
+The table is one per collector, not one per client: a host that serves the observed graph
+(`connectome://observed`) shows every client that may read it which tools have been called,
+by anyone. Put the resource behind the host's own authorization if that is not for all of
+them. Each attempt is one row keyed by the edge's identity (the server node,
 the tool node, `:invoke`), holding a count and a latency summary; a repeated call is the
 same row with the count incremented, so the table is bounded by the number of distinct
 edges and never by the number of calls. Writes happen in the caller's process, into a

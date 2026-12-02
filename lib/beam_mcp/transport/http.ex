@@ -838,9 +838,14 @@ if Code.ensure_loaded?(Plug) do
     # what remains of it, and a read that outlives it is answered 408 here, with the same
     # error object every refusal carries, the connection closed as for every refusal in front
     # of the decode. The reads sum to at most the cap over HTTP/1: the server reads exactly
-    # the cap and no more before a 413, as the README measures. Over HTTP/2 the adapter hands
-    # whole frames, so the read is the cap plus the frame that crosses it -- at most 16 KiB,
-    # the adapter's frame size -- and the 413 comes at that frame.
+    # the cap and no more before a 413, as the README measures. Over HTTP/2 a read returns
+    # whatever the adapter had queued for the stream, merged into one piece, so the read is
+    # the cap plus the piece that crosses it, and the 413 comes at that piece. A piece is not
+    # one frame: Bandit 1.15 holds DATA back for a stream with sixteen messages unread and
+    # releases it as one binary, bounded by the stream's receive window (measured up to
+    # 425,984 bytes past the cap with its defaults, and 14,680,064 under a 16 MiB window;
+    # this comment said "at most 16 KiB" until 1.0.2). The length asked for cannot bound it:
+    # the adapter returns after the first message whatever its size.
     @read_piece 65_536
 
     defp read_body_bounded(conn, read_timeout, connection_timeout) do
@@ -1134,8 +1139,10 @@ if Code.ensure_loaded?(Plug) do
     #
     # Two derivations, and getting the second one wrong is what round 3 found.
     #
-    # WHICH HEADERS ARE READ is derived from the code: `header_values/2` is the only caller of
-    # `get_req_header/2`, and every comparison is `Enum.all?` over all values. A header whose
+    # WHICH HEADERS ARE READ is derived from the code: `header_values/2` is the caller of
+    # `get_req_header/2` for every header compared with the body, and every comparison is
+    # `Enum.all?` over all values. (Three headers are read before the body by checks of their
+    # own, each over every line: `transfer-encoding`, `content-encoding`, `content-type`.) A header whose
     # first value satisfies this server while a later one is what the hop in front routes on is
     # the smuggling the text above exists to stop, and the first version of this module read
     # only the first value of four headers.

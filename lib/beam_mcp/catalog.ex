@@ -497,6 +497,20 @@ defmodule BeamMCP.Catalog do
       not Enum.all?(caps.tools, &match?(%BeamMCP.ToolSpec{}, &1)) ->
         {:error, "#{inspect(catalog)}.capabilities/0's :tools must all be %BeamMCP.ToolSpec{}"}
 
+      # A TOOL'S NAME IS AN ATOM, AND NO TWO TOOLS SHARE ONE. Until 1.0.2 neither was
+      # checked here. A name that was a string passed startup and raised at the first
+      # `tools/list`. Two tools with one name were both advertised, and `fetch/2` returns the
+      # first, so the first one's schema was enforced for both: a call the second schema
+      # refuses was dispatched (measured on 1.0.1). Before the schema check, which reads the
+      # name.
+      (kind = Enum.find_value(caps.tools, &bad_tool_name/1)) != nil ->
+        {:error, "#{inspect(catalog)}.capabilities/0's :tools carries #{kind}"}
+
+      (name = repeated_tool_name(caps.tools)) != nil ->
+        {:error,
+         "#{inspect(catalog)}.capabilities/0's :tools names the tool #{inspect(name)} more " <>
+           "than once; a call is checked against the first of them"}
+
       (bad = Enum.find_value(caps.tools, &unenforceable_schema/1)) != nil ->
         {:error, "#{inspect(catalog)}.capabilities/0's #{bad}"}
 
@@ -510,6 +524,21 @@ defmodule BeamMCP.Catalog do
         with :ok <- validate_resources(catalog, caps.resources),
              do: validate_prompts(catalog, caps.prompts)
     end
+  end
+
+  # The kind of a name that is not one, never the value: the message goes to whoever reads
+  # the host's startup failure, and a kind is enough to find it.
+  defp bad_tool_name(%BeamMCP.ToolSpec{name: nil}), do: "a tool name that is nil"
+  defp bad_tool_name(%BeamMCP.ToolSpec{name: name}) when is_atom(name), do: nil
+
+  defp bad_tool_name(%BeamMCP.ToolSpec{name: name}) when is_binary(name),
+    do: "a tool name that is a string, not an atom"
+
+  defp bad_tool_name(%BeamMCP.ToolSpec{}), do: "a tool name that is not an atom"
+
+  defp repeated_tool_name(tools) do
+    names = Enum.map(tools, &Atom.to_string(&1.name))
+    List.first(names -- Enum.uniq(names))
   end
 
   # A tool's input schema must be one BeamMCP.Schema enforces in full: a keyword it would not

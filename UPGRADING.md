@@ -17,6 +17,29 @@ The package follows semantic versioning: an incompatible change to any line of
 `docs/public-api.txt` ships only in a major, after three minors of `@deprecated` warning; a
 minor adds and deprecates; a patch fixes. Pin `~> 1.0`.
 
+## From `1.0.1` to `1.0.2`: a patch whose fixes change some answers
+
+No line of `docs/public-api.txt` changes, and the pin stays `~> 1.0`. `1.0.2` is a security
+release, and several of its fixes refuse what `1.0.1` served. Each row has its entry in
+`CHANGELOG.md` under `1.0.2`, "Fixed", with the measurement.
+
+| who | what changes | what to do |
+| --- | --- | --- |
+| a client that sends a body with a `Content-Type` other than `application/json`, or with a `Content-Encoding` | `415` over HTTP, before the body is read | send `application/json` (with `charset=utf-8` or none), uncompressed |
+| a client whose request `id` is `null`, a boolean, an object, an array, or a number with a fraction or an exponent | `-32600`, nothing runs | send a string or an integer, as MCP requires |
+| a client that sends `shutdown` or `exit` over HTTP | `404`, `-32601` | nothing: HTTP has no session to end |
+| a stdio host that passes `supported_versions:` without `"2025-11-25"`, and its clients | a request with no `params._meta` is refused, and so is every `initialize` | a client of such a host names the revision in `params._meta` on every request |
+| a host whose dispatch returns `{:error, exception}` | the client receives the exception's type, not its message | return the message yourself if a client should read it: `{:error, Exception.message(e)}` |
+| a host whose `authorize/1` reads `Mcp-Name` or an `Mcp-Param-*` header | the hook is handed one spelling of the value, the plain one where the value allows it | a rule that compared the plain name now also holds for a client that sent it Base64-encoded; a rule that decoded for itself still works |
+| a host with a resource template | `{var}` matches one path segment: not `.` or `..`, and nothing holding a separator, raw or percent-encoded; a control character is refused anywhere | use `{+var}` where a value spans segments; the reader is still handed the uri undecoded |
+| a host whose catalog has a tool name that is not an atom, or two tools with one name | `BeamMCP.Server.new/1` and both transports refuse it at startup | fix the catalog: it raised at the first `tools/list`, or enforced the wrong schema |
+| a host that reads its log for faults | a fault is one line, at most 4,096 bytes, with the message quoted and escaped and no values from an exit | read the `[:beam_mcp, :dispatch, :exception]` telemetry event for the reason as raised |
+| a host that gates on `opts[:mcp].client_capabilities` over stdio | a request carrying `_meta` gets the capabilities it carries, or `nil`, never an earlier `initialize`'s | treat `nil` as none declared |
+| a client that sends a number longer than 1,024 characters | `-32600` on both transports | none expected: no MCP field needs one |
+| a client that reads the text of a `tools/call` refusal | `unknown properties: a.x, a.y` now reads `unknown properties in a: x, y` | read the structured fields, not the text |
+| a host that locks `jason` at `1.4.0` | the requirement is `~> 1.4 and >= 1.4.1` | `mix deps.update jason` |
+| a stdio client that uses `Content-Length` framing and sends a frame the reader cannot place | the reading ends, where `1.0.1` read on into the frame's bytes | send well-formed frames, or lines |
+
 ## The rule for `0.x` (to `0.13.0`)
 
 Breaks landed at the **minor** position and nowhere else. Pin `~> 0.13.0` (the current minor,

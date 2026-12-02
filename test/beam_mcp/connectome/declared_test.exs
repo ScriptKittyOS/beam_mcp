@@ -331,11 +331,14 @@ defmodule BeamMCP.Connectome.DeclaredTest do
       end
     end
 
-    test "a catalog naming one tool twice is a graph refusal, reported as such" do
-      assert {:error, {:graph, {:duplicate_node, id}}} =
+    # Until 1.0.2 `Catalog.validate/1` admitted a tool named twice, and the build refused it
+    # one step later as a graph with a repeated node. The catalog is now refused as a catalog,
+    # at the check every build makes first, with the tool named.
+    test "a catalog naming one tool twice is refused as a catalog, with the tool named" do
+      assert {:error, {:invalid, :catalog, message}} =
                Declared.build(server: @server, modules: [Fx.Beta], catalog: DoubledCatalog)
 
-      assert id == Node.id({:tool, @server, :echo})
+      assert message =~ ~s(names the tool "echo" more than once)
     end
 
     test "an application no .app file describes is refused by name, not built as empty" do
