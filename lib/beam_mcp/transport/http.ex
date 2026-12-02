@@ -565,7 +565,7 @@ if Code.ensure_loaded?(Plug) do
     # (a) WHERE IT RUNS. In `handle/2`, between `before_body/2` and `decode/2` -- not inside
     #     `before_body/2`. Two reasons, and the second is the load-bearing one:
     #
-    #     It must precede `Jason.decode`, because the second argument is the bytes the client
+    #     It must precede the decode, because the second argument is the bytes the client
     #     sent. A signature covers bytes; a hook handed a re-encoding of them rejects every
     #     correct signature and presents as a fault in the host's cryptography.
     #
@@ -1127,18 +1127,18 @@ if Code.ensure_loaded?(Plug) do
     # which is worth recording because the comment was written to justify the narrowing and did
     # not describe it:
     #
-    #     "042"    regex ACCEPTED   Jason.decode -> invalid JSON     <- the hole
-    #     "0042"   regex ACCEPTED   Jason.decode -> invalid JSON
-    #     "1e2"    regex refused    Jason.decode -> 100.0            <- valid JSON
-    #     "42E0"   regex refused    Jason.decode -> 42.0
+    #     "042"    regex ACCEPTED   a JSON decoder -> invalid JSON   <- the hole
+    #     "0042"   regex ACCEPTED   a JSON decoder -> invalid JSON
+    #     "1e2"    regex refused    a JSON decoder -> 100.0          <- valid JSON
+    #     "42E0"   regex refused    a JSON decoder -> 42.0
     #
     # Leading zeros are the class the paragraph below claims to exclude, and they reached the
     # wire: `Mcp-Param-MaxRows: 042` against a body of `42` was 200 and dispatched, so a hop
     # routing on the literal header and this server executing on the value disagreed.
     #
     # EXPONENTS STAY REFUSED, and that is not the same oversight. A body value only reaches this
-    # clause when Jason decoded it as an Elixir integer, and Jason decodes every exponent form
-    # as a FLOAT -- `1e2` is `100.0`, not `100`. So no conforming client mirroring an integer has
+    # clause when the decoder read it as an integer, and the decoder (Jason then, OTP's `:json`
+    # from 1.0.2) reads every exponent form as a FLOAT -- `1e2` is `100.0`, not `100`. So no conforming client mirroring an integer has
     # an exponent spelling to write, and refusing them denies nobody. The comment now says
     # "integer grammar" because that is what this is.
     #
