@@ -132,7 +132,13 @@ template matches it (RFC 6570 `{var}` for one non-empty segment, `{+var}` across
 nothing more is claimed, and a template with any other expression, or a bare brace, is
 refused at startup) and refuses any other as not found before the reader runs (`-32602`
 with the uri as data under `2026-07-28`, `-32002` under `2025-11-25`, the code each revision
-names for it), so what is advertised and what is readable cannot drift. The read is the
+names for it), so what is advertised and what is readable cannot drift. **The uri reaches
+`read_resource/1` as the client sent it, not percent-decoded and not normalised.** So a
+`{var}` is one segment whichever way it is read: it does not match `/` or `\`, `%2F` or
+`%5C`, or a dot segment (`.`, `..`, with `%2E` read as the dot), and no template matches a
+uri holding a control character or the encoding of one. Under `{+var}` separators and `..`
+are matched, because reserved expansion carries them, and what a path may be is the
+reader's to decide; so is anything a file system does with a name. The read is the
 catalog's `read_resource/1`: `{:ok, contents}` with `text` as a string or `blob` as raw bytes
 (base64 on the wire), or `{:error, reason}`, carried to the client as the same not-found code
 with the reason as data. Both lists are
@@ -459,10 +465,19 @@ and does not enforce it is worse than one that never advertised it.
 **Implemented.** One POST endpoint; `MCP-Protocol-Version` required and matched against the
 body's `params._meta`; `Mcp-Method`, `Mcp-Name` and `Mcp-Param-{Name}` required where the revision
 requires them and validated against the corresponding body values; `=?base64?…?=` header values
-decoded before comparison; `Origin` validated against a host-supplied allow list; a body size
+decoded before comparison, and handed to the host's hooks in one spelling (plain when the value
+can be a plain header value, encoded when it cannot), so a rule a hook writes on a tool's name
+holds whichever way the client spelled it; `Origin` validated against a host-supplied allow list; a body size
 bound; `405` on non-POST; `404` for an unimplemented method and `200` with a JSON-RPC error for
 an unknown tool. Every header is checked in **all** of its values, not the first: a duplicated
 header is the smuggling primitive the specification's validation MUST exists to prevent.
+
+**A hop in front that decides on `Mcp-Name` or `Mcp-Param-{Name}` must decode them.** The
+specification lets a client send either header as `=?base64?…?=` and requires "servers and
+intermediaries that need to inspect these values" to decode. This package decodes before it
+compares and before it calls your hooks. It cannot do that for a gateway, a WAF or a proxy
+standing in front: one that allows or denies a tool by the raw header string reads
+`=?base64?d2lwZQ==?=` for the tool this server runs as `wipe`.
 
 `Mcp-Param-{Name}` is enforced because `tool_definition/1` passes a schema's `x-mcp-header`
 annotation through to `tools/list` verbatim. Advertising that a header is authoritative and then

@@ -184,6 +184,223 @@ defmodule BeamMCP.Transport.StdioTest do
     assert rest == []
   end
 
+  describe "a legacy Content-Length block is framed exactly, or it is the last thing read" do
+    # In length mode the reader skips bytes it does not decode (a header block, a refused
+    # body). Whatever it cannot place exactly it must not go on reading: the bytes after it
+    # would be framed by a guess, and a reader in front that guessed otherwise (a filter, an
+    # audit proxy) would have seen a different stream. Until 1.0.2 three inputs went on
+    # (measured over a real pipe on 1.0.1): a length that did not parse, a second
+    # `Content-Length`, and an over-long header after a refused length. In each, a request
+    # inside the frame was served.
+    @smuggled ~s({"jsonrpc":"2.0","id":7,"method":"smuggled"})
+
+    defp answers(input),
+      do: input |> drive() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+
+    test "a length that cannot be read exactly is answered once, and nothing after it is read" do
+      for value <- [
+            "-1",
+            "+5",
+            "05",
+            "5x",
+            "0x2F",
+            "1e2",
+            "5 5",
+            "",
+            "\v5",
+            "٥",
+            "99999999999999999999"
+          ] do
+        input = "Content-Length: #{value}\r\n\r\n" <> @smuggled <> "\n" <> request(2, "ping")
+
+        assert [only] = answers(input), "Content-Length: #{inspect(value)}"
+        assert only["id"] == nil
+        assert only["error"]["code"] == -32_700
+        assert only["error"]["message"] =~ "invalid_content_length"
+      end
+    end
+
+    test "a first header line over the line bound is a length that cannot be read" do
+      input =
+        "Content-Length: 2" <>
+          String.duplicate(" ", 1_048_577) <> "\r\n\r\n{}\n" <> @smuggled <> "\n"
+
+      assert [only] = answers(input)
+      assert only["error"]["message"] =~ "invalid_content_length"
+    end
+
+    test "a block that states its length twice is answered once, and nothing after it is read" do
+      for second <- ["Content-Length: 47", "Content-Length: 2", "content-length:47"] do
+        input = "Content-Length: 2\r\n#{second}\r\n\r\n{}\n" <> @smuggled <> "\n"
+
+        assert [only] = answers(input), second
+        assert only["id"] == nil
+        assert only["error"]["code"] == -32_600
+        assert only["error"]["message"] =~ "Content-Length"
+        assert only["error"]["message"] =~ "twice"
+      end
+    end
+
+    test "a second length inside a header line over the line bound is still a second length" do
+      long = "Content-Length: 47" <> String.duplicate(" ", 1_048_577)
+      input = "Content-Length: 2\r\n#{long}\r\n\r\n{}\n" <> @smuggled <> "\n"
+
+      assert [only] = answers(input)
+      assert only["error"]["message"] =~ "twice"
+    end
+
+    test "a header line that is not a name, a colon and a value ends the reading" do
+      for line <- ["Content-Length : 47", " ", "\t", "no colon here", ": no name", "X Y: z"] do
+        input = "Content-Length: 2\r\n#{line}\r\n\r\n{}\n" <> @smuggled <> "\n"
+
+        assert [only] = answers(input), inspect(line)
+        assert only["id"] == nil
+        assert only["error"]["code"] == -32_700
+        assert only["error"]["message"] =~ "invalid_frame_header"
+      end
+    end
+
+    test "after a refused length, an over-long header does not shorten what is drained" do
+      # The run's input: the frame declares one byte over the cap, one header line is itself
+      # over the line bound, 200 bytes of headers follow it, and a request sits in the last
+      # bytes of the declared body. Until 1.0.2 the 200 bytes were counted as body, so the
+      # request was left on the pipe and served.
+      tail = "\n" <> @smuggled <> "\n"
+      body = String.duplicate("a", 1_048_577 - byte_size(tail)) <> tail
+      long = "X-Pad: " <> String.duplicate("h", 1_048_577)
+      more = "X-More: " <> String.duplicate("m", 190)
+
+      input =
+        "Content-Length: #{byte_size(body)}\r\n#{long}\r\n#{more}\r\n\r\n" <>
+          body <> request(2, "ping")
+
+      assert [first, second] = answers(input)
+      assert first["error"]["message"] == "Request frame exceeds 1048576 bytes"
+      assert second["id"] == 2
+    end
+
+    test "a block read exactly is served, and the loop goes on" do
+      body = Jason.encode!(%{"jsonrpc" => "2.0", "id" => 7, "method" => "ping"})
+
+      for head <- [
+            "Content-Length: #{byte_size(body)}\r\n\r\n",
+            "content-length:#{byte_size(body)}\n\n",
+            "CONTENT-LENGTH: \t#{byte_size(body)} \r\n" <>
+              "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n"
+          ] do
+        assert [framed, line] = answers(head <> body <> request(2, "ping")), inspect(head)
+        assert framed["id"] == 7
+        assert line["id"] == 2
+      end
+    end
+
+    test "when the reading ends, standard error says so in one line of the package's own words" do
+      input = "Content-Length: -1\r\n\r\n" <> @smuggled <> "\n"
+
+      err = ExUnit.CaptureIO.capture_io(:stderr, fn -> assert [_only] = answers(input) end)
+
+      assert [line] = String.split(err, "\n", trim: true)
+      assert line =~ "beam_mcp: "
+      assert line =~ "no more of standard input is read"
+      refute line =~ "smuggled"
+    end
+
+    # The device a host has, on the release the suite runs on. OTP 27 hands the reader
+    # characters where OTP 28 and later hand it bytes, so the last two inputs are read
+    # differently there (on 1.0.1 and OTP 27 each of the five had its request served; on OTP
+    # 28 the first three). One assertion holds on every release: the request inside the frame
+    # is not answered.
+    @tag timeout: 180_000
+    test "over a real pipe, no request inside a frame the reader cannot place is served" do
+      line = "\n" <> @smuggled <> "\n"
+
+      inputs = [
+        {"a length that does not parse", "Content-Length: -1\r\n\r\n{}" <> line},
+        {"two lengths", "Content-Length: 2\r\nContent-Length: 47\r\n\r\n{}" <> line},
+        {"a header over the bound after a refused length",
+         "Content-Length: 1048577\r\nX-Pad: " <>
+           String.duplicate("h", 1_048_577) <>
+           "\r\nX-More: m\r\n\r\n" <>
+           String.duplicate("a", 1_048_577 - byte_size(line)) <> line},
+        {"a length that ends inside a character",
+         "Content-Length: 5\r\n\r\n{}  €" <> @smuggled <> "\n"},
+        {"bytes that are not UTF-8, as many as the request behind them",
+         "Content-Length: #{2 * byte_size(line)}\r\n\r\n" <>
+           :binary.copy(<<0xFF>>, byte_size(line)) <> line}
+      ]
+
+      for {name, input} <- inputs do
+        out = over_pipe(input <> request(2, "ping"))
+
+        answered =
+          out
+          |> String.split("\n", trim: true)
+          |> Enum.reject(&(&1 =~ "beam_mcp: "))
+          |> Enum.map(&Jason.decode!(&1)["id"])
+
+        refute 7 in answered, "#{name}: #{out}"
+        assert nil in answered, "#{name}: #{out}"
+      end
+    end
+
+    @tag timeout: 60_000
+    test "over a real pipe, a frame with a character from U+0080 to U+00FF is served where bytes are counted" do
+      body = Jason.encode!(%{"jsonrpc" => "2.0", "id" => "café", "method" => "ping"})
+      out = over_pipe("Content-Length: #{byte_size(body)}\r\n\r\n" <> body <> request(2, "ping"))
+
+      answers =
+        out |> String.split("\n", trim: true) |> Enum.reject(&(&1 =~ "beam_mcp: "))
+
+      if :erlang.system_info(:otp_release) |> List.to_integer() >= 28 do
+        assert Enum.map(answers, &Jason.decode!(&1)["id"]) == ["café", 2], out
+      else
+        # OTP 27 hands the reader characters, and for these it cannot tell one byte from two:
+        # the frame is refused and is the last thing read. The same request on a line is
+        # served on every release (the pipe test at the top of this file).
+        assert [only] = answers, out
+        assert Jason.decode!(only)["error"]["message"] =~ "could not be counted in bytes"
+      end
+    end
+  end
+
+  # `cat` on one end of a pipe and a separate `elixir` on the other: the device a host's stdio
+  # server has. Standard error is folded in, so a caller sees the transport's own reports too.
+  defp over_pipe(input) do
+    dir =
+      Path.join(System.tmp_dir!(), "beam_mcp-stdio-pipe-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir)
+
+    try do
+      File.write!(Path.join(dir, "in"), input)
+
+      File.write!(Path.join(dir, "run.exs"), """
+      defmodule PipeCatalog do
+        @behaviour BeamMCP.Catalog
+        def capabilities, do: %{tools: [], resources: [], prompts: []}
+      end
+
+      BeamMCP.Transport.Stdio.run(catalog: PipeCatalog, dispatch: fn _, a, _ -> {:ok, a} end)
+      """)
+
+      paths =
+        Mix.Project.build_path()
+        |> Path.join("lib/*/ebin")
+        |> Path.wildcard()
+        |> Enum.flat_map(&["-pa", &1])
+
+      {out, 0} =
+        System.cmd("bash", ["-c", ~s(cat in | elixir "$@" run.exs), "elixir" | paths],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      out
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
   test "EOF ends the loop without a response" do
     assert drive("") == ""
   end

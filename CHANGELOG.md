@@ -50,6 +50,81 @@ All notable changes to this project are documented here. The format follows
   than 1,024 digits after the point, decoded until now, is refused.
   `BeamMCP.JSON.decode/1` returns `{:error, {:number_too_long, 1024}}` for it; that reason is
   among the unspecified ones in this release.
+- **A rule on `Mcp-Name` in the host's `authorize/1` could be passed by spelling the name in
+  Base64.** The HTTP transport accepts `Mcp-Name` and `Mcp-Param-{Name}` either plain or as
+  `=?base64?…?=`, as the specification requires, and decoded them only when it compared them
+  with the body. `authorize/1` runs before the body and was handed the headers as sent. A hook
+  that denied the tool `wipe` by that header answered `403` to `wipe` and passed
+  `=?base64?d2lwZQ==?=`, and the tool was dispatched (measured on `1.0.1`). An allow list
+  failed closed; a deny list or a per-tool rule failed open. Each value of those headers is
+  now put in one spelling before `authorize/1` and `authorize_body/2` run: plain when the
+  decoded value can be a plain header value (printable ASCII, no space at either end, not
+  shaped like the encoding), encoded when it cannot. The encoded form is still accepted on
+  the wire; the specification does not let a server refuse it. Two things a host can see: a
+  hook now reads `wipe` where a client sent the encoding of it, and a hook that verifies a
+  signature over these two headers verifies the one spelling. A gateway or proxy in front
+  that decides on the raw header is not fixed by this, and the README now says it must
+  decode.
+- **On stdio, a request inside a malformed `Content-Length` frame was served.** The stdio
+  transport reads MCP's lines, and also the older `Content-Length` framing. In that framing it
+  skips bytes it does not decode (the header block, and the body of a frame it refuses), and
+  in three cases it lost its place and read the rest of the frame as new lines (measured over
+  a real pipe on `1.0.1`, OTP 27 and 28; in each a request inside the frame was answered). A
+  length that did not parse (`Content-Length: -1`) was answered and the block after it read as
+  lines. A second `Content-Length` was skipped unread, so the first one framed the body. A
+  header line over the line bound, after a length over the cap, ended the header skip early,
+  and the body's last bytes were left on the pipe. On OTP 27, where the device hands over
+  characters and not bytes, two more: a length that ended inside a character, and a body of
+  bytes that are not UTF-8, each counted as two. Now the header block is always read to its
+  empty line, and a frame the reader cannot place exactly is the last thing it reads: it is
+  answered once, one line goes to standard error, and `run/1` returns `:ok`. That covers a
+  length that is not plain decimal digits (a sign, a leading zero, any other character, more
+  than 18 digits; `Integer.parse/1` had read `+5` and `05`), a second `Content-Length`, a
+  header line that is not a name, a colon and a value, and a line of spaces where the empty
+  line should be. A frame it can place and will not serve, over the cap or with a header over
+  the line bound, is refused by name and skipped to its last byte as before, and the loop
+  goes on. Two things a client can see. The answer to a bad length now ends
+  `; reading stops here`, and the loop ends with it, where it went on. And on OTP 27 a
+  `Content-Length` frame holding a character from U+0080 to U+00FF (`é`, for one) is refused
+  and ends the loop, because that release cannot tell whether such a character was one byte
+  on the pipe or two; the same request on a line is served, and OTP 28 and later count bytes.
+  A filter in front of this transport that reads lines only does not see a request sent in a
+  `Content-Length` frame, and that is not changed by this: the moduledoc now says a filter has
+  to frame as the reader does.
+- **A template's `{var}` matched more than one segment.** `resources/read` hands the uri to
+  the catalog's reader as the client sent it, undecoded, after a listed template has matched
+  it. `{var}` was any run of bytes without a raw `/`, so `file:///docs/{name}` matched
+  `file:///docs/..`, `file:///docs/..%2F..%2Fetc%2Fpasswd`, `file:///docs/a%00` and a name
+  with a line break in it, and a reader that decodes what it is given, or maps it to a path,
+  was handed each as one segment (measured on `1.0.1` with such a reader). Now a `{var}` does
+  not match `/` or `\`, `%2F` or `%5C` in either case, or a dot segment (`.` or `..`, with
+  `%2E` read as the dot), and no template matches a uri that holds a control character
+  (`0x00` to `0x1F`, `0x7F`) or the percent-encoding of one. `{+var}` still matches
+  separators and `..`: reserved expansion carries them by definition, and what a path under
+  it may be is the reader's to decide. The README, `BeamMCP.Catalog.readable?/2` and
+  `BeamMCP.ResourceTemplateSpec` now say the uri arrives undecoded and what is left to the
+  reader (a second decoding, what a file system does with a name). Who is affected: a host
+  whose `{var}` values hold a backslash, an encoded slash or a control character, and one
+  that relied on a line break under `{+var}`; a uri listed by its own `BeamMCP.ResourceSpec` is
+  matched as itself, as before. Spaces, other scripts, a bare `%` and other encoded bytes
+  are matched as before.
+- **Matching a uri against a template could cost the square of its length: 37 seconds for one
+  request.** The matcher turned a template into a regular expression, and the library that
+  ran it backtracks. With two variables in one segment (`{name}.{ext}`, `{owner}-{repo}`)
+  one `resources/read` of a 600 KB uri that did not match cost 37 s of CPU, 1.7 s at 128 KB
+  and 104 ms at 32 KB; with three (`v{major}.{minor}.{patch}`) 4.4 s from 8 KB up, which is
+  the library's own step limit (measured on `1.0.1`, on the matcher alone). A catalog with no
+  such template was not affected. The matcher now reads the uri once and keeps the set of
+  places in the template the match may be at, so the cost is the uri's length times the
+  template's: the same uris cost 44 ms and 58 ms, and the most any 1 MB uri measured costs is
+  208 ms (a template whose literal is 64 of one letter, against a uri of that letter). A long
+  value with nothing in it a token is waiting for is passed in one search: a 1 MB id costs
+  1.3 ms. The answers are the ones the expression gave, with one exception below: a uri
+  matches when there is some way to give every variable a value. That is held by a property
+  test against a second matcher that tries every way, on 20,000 generated templates and uris
+  a run. The exception: the dot-segment rule of the entry above is now asked of every way to
+  place the variables, where a first cut asked it of one. No regular expression is compiled
+  per read any more. The reach census gains `:binary` (the search) and four bit operations.
 - **A connectome read whose client went away left an `:xref` server behind, for the life of
   the VM** (measured on `1.0.1`; the code is the same from `0.4.0`, by reading it).
   `BeamMCP.Connectome.Declared.build/1`

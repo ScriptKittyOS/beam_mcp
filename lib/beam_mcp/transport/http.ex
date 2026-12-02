@@ -51,6 +51,16 @@ if Code.ensure_loaded?(Plug) do
 
       * `:authorize`: `(Plug.Conn.t() -> :ok | {:error, term()})`, called before any message
         is handled. Whatever it returns as a reason goes to the log, never to the caller.
+        It runs before the body is read, so it decides on headers. `Mcp-Name` and
+        `Mcp-Param-{Name}` may arrive Base64-encoded (`=?base64?...?=`), and this module
+        accepts either form; the conn handed to this hook, and to `:authorize_body`, carries
+        each of them in one spelling: plain when the value can be a plain header value
+        (printable ASCII, no space at either end, not shaped like the encoding), encoded when
+        it cannot. A rule on a tool's name written as `get_req_header(conn, "mcp-name") ==
+        ["wipe"]` therefore holds however the client spelled it. A rule on a value outside
+        that set compares with its encoding, or decodes it. A hook that verifies a signature
+        over these two headers verifies the one spelling, not the bytes a client that
+        encoded without need sent.
       * `:allowed_origins`: `[String.t()]` or `:any`. The specification makes validating
         `Origin` a MUST, to prevent DNS rebinding; which origins are legitimate is host
         knowledge. `:any` must be chosen explicitly.
@@ -520,6 +530,7 @@ if Code.ensure_loaded?(Plug) do
         with {:ok, conn} <- check_origin(conn, opts.allowed_origins),
              {:ok, conn} <- check_method(conn),
              {:ok, conn} <- check_length_declared(conn),
+             conn = one_spelling(conn),
              {:ok, conn} <- authorize(conn, opts.authorize) do
           read_body_bounded(conn, opts.read_timeout, opts.connection_timeout)
         end
@@ -1080,6 +1091,48 @@ if Code.ensure_loaded?(Plug) do
         _ -> value
       end
     end
+
+    # ONE SPELLING FOR THE HOOKS. The decode above runs when a header is compared with the
+    # body, and that is after `authorize/1`, which has only the headers to decide on. Handed
+    # them as sent, a hook that allowed or denied a tool by the string in `Mcp-Name` read
+    # `=?base64?d2lwZQ==?=` for the tool this server went on to run as `wipe`: a deny rule
+    # passed it. The same disagreement the comment above closes for `Mcp-Method`, left open
+    # between this module and the host's own hook.
+    #
+    # The specification does not let a server refuse an encoding that was not needed (it can
+    # be read as telling clients to encode always), so the encoded form stays accepted. What
+    # changes is what the hooks are handed. Before `authorize/1` runs, each `Mcp-Name` and
+    # `Mcp-Param-*` value is put in its one spelling: plain, when the decoded value can be a
+    # plain header value; encoded, when it cannot. So a value has one string, whichever way
+    # the client sent it, and a rule written on that string holds.
+    #
+    # The conn keeps holding header values a hop could carry: a decoded value with a control
+    # character, a space at either end or a byte outside ASCII is never written into it, and
+    # neither is one shaped like the sentinel, which would be decoded a second time below.
+    # A value that does not decode (not Base64, or Base64 with non-canonical trailing bits)
+    # is left as it came and compared with the body as the text it is.
+    defp one_spelling(%{req_headers: headers} = conn) do
+      %{conn | req_headers: Enum.map(headers, &one_spelling_of/1)}
+    end
+
+    defp one_spelling_of({name, value} = header) do
+      case decode_header_value(name, value) do
+        ^value -> header
+        decoded -> if plain_header_value?(decoded), do: {name, decoded}, else: header
+      end
+    end
+
+    defp plain_header_value?("=?base64?" <> _), do: false
+
+    defp plain_header_value?(<<first, _::binary>> = value) when first in 0x21..0x7E,
+      do: printable?(value)
+
+    defp plain_header_value?(_empty_or_leading_space), do: false
+
+    # Printable ASCII to the end, and the last byte not a space.
+    defp printable?(<<last>>), do: last in 0x21..0x7E
+    defp printable?(<<c, rest::binary>>) when c in 0x20..0x7E, do: printable?(rest)
+    defp printable?(_other), do: false
 
     # "When validating integer parameter values, servers SHOULD compare the header value and the
     # body value numerically rather than as strings (e.g., `42.0` and `42` are considered
