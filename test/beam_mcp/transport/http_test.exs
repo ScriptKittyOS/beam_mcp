@@ -2175,6 +2175,8 @@ defmodule BeamMCP.Transport.HTTPTest do
 
       assert post(body, call_headers([{"mcp-param-maxrows", "42.0"}])).status == 200
       assert post(body, call_headers([{"mcp-param-maxrows", "42"}])).status == 200
+      # Any run of zeros: the README tells a hop in front that these are one value here.
+      assert post(body, call_headers([{"mcp-param-maxrows", "42.000"}])).status == 200
     end
 
     test "a header that is not a numeric literal does not match an integer body value" do

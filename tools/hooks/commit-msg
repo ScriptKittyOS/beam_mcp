@@ -5,11 +5,16 @@
 # The opt-in commit-msg hook: the message through tools/text_terms.sh, the same terms the
 # gate's messages step and the pull-request body check apply -- before the commit exists,
 # rather than after it has been pushed (two messages naming a term reached CI in one slice).
-# Installed by tools/install-hooks.sh (core.hooksPath -> tools/hooks).
+# Installed by tools/install-hooks.sh, as a copy in the clone's own hooks directory. The copy
+# does not follow the tree: when the tracked file has come to differ from the one running,
+# this says so and runs the one that was installed.
 set -uo pipefail
+msg="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 cd "$(git rev-parse --show-toplevel)" || exit 1
-if ! ./tools/text_terms.sh < "$1" > /dev/null; then
+cmp -s "$0" tools/hooks/commit-msg \
+  || echo "commit-msg: tools/hooks/commit-msg differs from the installed hook; this run uses the installed one (tools/install-hooks.sh --status)" >&2
+if ! ./tools/text_terms.sh < "$msg" > /dev/null; then
   echo "commit-msg: the message carries a publication term (tools/text_terms.sh):" >&2
-  ./tools/text_terms.sh < "$1" >&2
+  ./tools/text_terms.sh < "$msg" >&2
   exit 1
 fi

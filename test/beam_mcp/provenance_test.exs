@@ -76,37 +76,44 @@ defmodule BeamMCP.ProvenanceTest do
     assert Enum.filter(publishing, &String.contains?(&1, "hex.publish")) == []
   end
 
-  # The hex.pm step's `run:` block, its two `${{ steps.build.outputs.* }}` expressions substituted,
-  # run by bash with a fake curl on PATH that writes a file and answers 200 -- so the bytes
-  # published (sha256 of "hello") never equal the built digest given, and the mismatch branch is
-  # the one exercised. A fake gh is never reached on a mismatch.
+  # The hex.pm step's `run:` block, run by bash with a fake curl on PATH that writes a file and
+  # answers the code given -- so the bytes published (sha256 of "hello") never equal the built
+  # digest given, and the mismatch branch is the one exercised. A fake gh is never reached on a
+  # mismatch. The version and the built digest arrive as the step's `env:` gives them.
   defp run_hex_step(wf, claimed, code) do
-    [_, rest] =
-      String.split(wf, "verify the attestation against the bytes hex.pm serves for this version",
-        parts: 2
-      )
-
-    [_, rest] = String.split(rest, "run: |\n", parts: 2)
-    [block | _] = String.split(rest, "\n      - ", parts: 2)
-
-    script =
-      block
-      |> String.replace("${{ steps.build.outputs.version }}", "0.5.0")
-      |> String.replace("${{ steps.build.outputs.sha256 }}", "deadbeef")
-
-    dir = Path.join(System.tmp_dir!(), "beam_mcp-hexstep-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(Path.join(dir, "bin"))
-    curl = Path.join([dir, "bin", "curl"])
-
-    File.write!(
-      curl,
+    curl =
       "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -o) printf hello > \"$2\"; shift;; esac; shift; done; printf #{code}\n"
-    )
 
-    File.chmod!(curl, 0o755)
-    gh = Path.join([dir, "bin", "gh"])
-    File.write!(gh, "#!/bin/sh\necho \"fake gh reached: $*\"; exit 3\n")
-    File.chmod!(gh, 0o755)
+    run_step(
+      wf,
+      "verify the attestation against the bytes hex.pm serves for this version",
+      [
+        {"CLAIMED", claimed},
+        {"VERSION", "0.5.0"},
+        {"BUILT_SHA256", "deadbeef"},
+        {"GITHUB_REPOSITORY", "ScriptKittyOS/beam_mcp"},
+        {"GH_TOKEN", "unused"}
+      ],
+      %{"curl" => curl, "gh" => "#!/bin/sh\necho \"fake gh reached: $*\"; exit 3\n"}
+    )
+  end
+
+  # A named step's `run: |` block, lifted from the file and run by bash in a directory of its
+  # own, with the given commands first on PATH.
+  defp run_step(wf, name, env, fakes) do
+    [_, rest] = String.split(wf, name, parts: 2)
+    [_, rest] = String.split(rest, "run: |\n", parts: 2)
+    [script | _] = String.split(rest, "\n      - ", parts: 2)
+
+    dir = Path.join(System.tmp_dir!(), "beam_mcp-step-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(dir, "bin"))
+
+    for {command, text} <- fakes do
+      path = Path.join([dir, "bin", command])
+      File.write!(path, text)
+      File.chmod!(path, 0o755)
+    end
+
     File.write!(Path.join(dir, "step.sh"), script)
 
     try do
@@ -115,14 +122,141 @@ defmodule BeamMCP.ProvenanceTest do
         stderr_to_stdout: true,
         env: [
           {"PATH", Path.join(dir, "bin") <> ":" <> System.get_env("PATH")},
-          {"CLAIMED", claimed},
-          {"GITHUB_REPOSITORY", "ScriptKittyOS/beam_mcp"},
-          {"GH_TOKEN", "unused"}
+          {"GITHUB_ENV", Path.join(dir, "github.env")} | env
         ]
       )
     after
       File.rm_rf!(dir)
     end
+  end
+
+  # A manual run's `ref` is typed by a person. Until 1.0.2 the first step read
+  # tools/hex-version from whatever it named, and gave what it read to `mix local.hex`, before
+  # the build step held the ref to a release tag. Pinned by running the step: with a ref that
+  # is not a release tag, neither git nor mix is reached.
+  test "the ref a manual run is given is held to a release tag before git reads from it or mix runs" do
+    wf = File.read!(@workflow)
+    sha = String.duplicate("a", 40)
+
+    # The fake git knows one tag, v1.0.1, and answers `show` with the text in HEX_VERSION.
+    git = """
+    #!/bin/sh
+    echo "git $*" >> reached
+    case "$1" in
+      rev-parse) [ "$4" = "refs/tags/v1.0.1" ] ;;
+      show) printf '%s\\n' "${HEX_VERSION}" ;;
+    esac
+    """
+
+    mix = "#!/bin/sh\necho \"mix $*\" >> reached; echo \"fake mix reached: $*\"\n"
+
+    step = fn ref, hex ->
+      run_step(
+        wf,
+        "the pinned Hex (tools/hex-version of the tree being built)",
+        [{"INPUT_REF", ref}, {"GITHUB_SHA", sha}, {"HEX_VERSION", hex}],
+        %{"git" => git, "mix" => mix}
+      )
+    end
+
+    for ref <- [
+          "main",
+          "--upload-pack=x",
+          "v1.0.1;id",
+          "v1.0.1 x",
+          "refs/heads/main",
+          "v1",
+          "1.0.1"
+        ] do
+      {out, status} = step.(ref, "2.5.2")
+      assert status == 1, "ref #{inspect(ref)}: exit #{status}\n#{out}"
+      assert out =~ "ref must be a release tag"
+      refute out =~ "fake mix reached", "ref #{inspect(ref)}: mix ran"
+    end
+
+    # A release tag's shape, and no such tag.
+    {out, status} = step.("v9.9.9", "2.5.2")
+    assert {status, out =~ "no tag v9.9.9", out =~ "fake mix reached"} == {1, true, false}
+
+    # A tag that exists, and this run's own commit: mix is given the version read.
+    for ref <- ["v1.0.1", ""] do
+      {out, status} = step.(ref, "2.5.2")
+      assert status == 0, "ref #{inspect(ref)}: exit #{status}\n#{out}"
+      assert out =~ "fake mix reached: local.hex 2.5.2 --force"
+    end
+
+    # What the tree's tools/hex-version holds is held to a version before mix sees it.
+    for hex <- ["2.5.2 --if-missing", "https://example.invalid/hex.ez", "", "2.5"] do
+      {out, status} = step.("v1.0.1", hex)
+      assert status == 1, "hex #{inspect(hex)}: exit #{status}\n#{out}"
+      refute out =~ "fake mix reached", "hex #{inspect(hex)}: mix ran"
+    end
+  end
+
+  # Three rules for every job of the workflow, read from the file. (1) A script is never
+  # written by an expression: a `${{ ... }}` inside `run:` is pasted into the script before the
+  # shell reads it, so a value with a quote in it becomes code; values arrive through `env:`.
+  # The one expression left is a boolean GitHub computes, pinned by name. (2) No checkout
+  # leaves the job's token in .git/config. (3) Every attestation check names the workflow
+  # that must have attested, so an attestation made by another workflow of this repository
+  # does not pass.
+  test "no script is written by an expression, no checkout keeps the token, every attestation check names the workflow" do
+    wf = File.read!(@workflow)
+
+    in_scripts =
+      for {script, _line} <- scripts(wf),
+          [found] <- Regex.scan(~r/\$\{\{[^}]*\}\}/, script),
+          do: found
+
+    assert in_scripts == ["${{ github.ref_type == 'tag' }}"]
+
+    checkouts = Regex.scan(~r/^ +- uses: actions\/checkout@[^\n]+\n((?: +[a-z#][^\n]*\n)*)/m, wf)
+    assert length(checkouts) == 3
+
+    for [_, with_block] <- checkouts,
+        do: assert(with_block =~ ~r/^ +persist-credentials: false$/m, with_block)
+
+    checks = Regex.scan(~r/^ +gh attestation verify (?:[^\n]*\\\n)*[^\n]*/m, wf)
+    assert length(checks) == 4
+
+    for [check] <- checks do
+      assert check =~
+               ~s(--signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml"),
+             check
+    end
+
+    # Every job runs on an image named by version.
+    refute wf =~ ~r/^\s+runs-on: [a-z]+-latest$/m
+  end
+
+  # Every `run:` of a workflow: a block (`run: |` and the lines indented under it) or one line.
+  defp scripts(wf) do
+    lines = wf |> String.split("\n") |> Enum.with_index(1)
+
+    lines
+    |> Enum.flat_map(fn {line, n} ->
+      case Regex.run(~r/^(\s*)(- )?run: (.*)$/, line) do
+        [_, indent, dash, "|" <> _] ->
+          depth = String.length(indent) + String.length(dash)
+
+          block =
+            lines
+            |> Enum.drop(n)
+            |> Enum.take_while(fn {l, _} ->
+              String.trim(l) == "" or
+                String.length(l) - String.length(String.trim_leading(l)) > depth
+            end)
+            |> Enum.map_join("\n", &elem(&1, 0))
+
+          [{block, n}]
+
+        [_, _indent, _dash, one_line] ->
+          [{one_line, n}]
+
+        nil ->
+          []
+      end
+    end)
   end
 
   test "the sign job signs only a claimed release, in the release-signing environment, through OIDC, and checks what a consumer downloads" do
@@ -338,7 +472,8 @@ defmodule BeamMCP.ProvenanceTest do
     # CI reads the pin from the tree it builds (a manual run on an older tag gets that tag's
     # Hex) and hands it to the script as RELEASE_HEX.
     wf = File.read!(".github/workflows/provenance.yml")
-    assert wf =~ ~s|git show "${INPUT_REF:-${GITHUB_SHA}}:tools/hex-version"|
+    assert wf =~ ~s|ref="${INPUT_REF:-${GITHUB_SHA}}"|
+    assert wf =~ ~s|hex=$(git show "${ref}:tools/hex-version"|
     assert wf =~ ~s|echo "RELEASE_HEX=${hex}" >> "$GITHUB_ENV"|
   end
 

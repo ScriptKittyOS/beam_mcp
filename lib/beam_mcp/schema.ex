@@ -33,12 +33,19 @@ defmodule BeamMCP.Schema do
   Two readings are stricter than JSON Schema's, so that a host never receives what its own
   types would not expect, and are stated here rather than discovered. `integer` means a number
   sent without a fraction or exponent: `1.0` is a `number` and not an `integer` (JSON Schema
-  counts it an integer). `pattern` is compiled by the BEAM's PCRE with ECMA-262's character
-  classes and anchors (`\\d`, `\\w` and `\\s` are ASCII, `$` matches only at the end, never
-  before a trailing newline), so an allowlist pattern admits what a client's own validator
-  would; constructs PCRE and ECMA-262 read differently beyond those are the host's to avoid.
-  One exception, by OTP release: on OTP 27, whose `:re` is PCRE with Latin-1 character
-  tables and offers no ASCII tables, `\\w`, `\\b` and the POSIX letter classes
+  counts it an integer). `pattern` is compiled by the BEAM's PCRE, not by an ECMA-262 engine.
+  Three things read as ECMA-262 reads them: `\\d` and `\\w` are ASCII, and `$` matches only at
+  the end, never before a trailing newline. Two do not, and both make a pattern admit what a
+  client's own validator refuses (measured on OTP 27 and 28). `\\s` is the six ASCII
+  white-space characters and no other, so `\\S`, and an allowlist such as `^\\S+$`, also
+  matches the no-break space, U+2028, U+2029, U+FEFF and every other space ECMA-262 counts
+  as white space. And `.` matches every character but a line feed, where ECMA-262's also
+  stops at a carriage return, U+2028 and U+2029. Until 1.0.2 this paragraph called the
+  classes ECMA-262's. A host writes an allowlist as the characters it admits
+  (`^[A-Za-z0-9_.-]+$`), not as what it leaves out; other constructs the two read differently
+  are the host's to avoid. One more difference, by OTP release: on OTP 27, whose `:re` is
+  PCRE with Latin-1 character tables and offers no ASCII tables, `\\w`, `\\b` and the POSIX
+  letter classes
   (`[[:alpha:]]` and the like) also match the Latin-1 letters U+00AA to U+00FF (`é`, `ß`);
   `\\d`, `\\s` and `$` read as above there too (measured). From OTP 28 (PCRE2) all of them
   are ASCII. A host on OTP 27 that means ASCII letters writes `[A-Za-z0-9_]`.
@@ -55,9 +62,12 @@ defmodule BeamMCP.Schema do
 
   @type result :: :ok | {:error, String.t()}
 
-  # PCRE with ECMA-262's classes and anchors: `:unicode` without `:ucp` keeps `\d`, `\w` and
-  # `\s` ASCII (on OTP 27, `\w` also takes the Latin-1 letters; the moduledoc says so), and
-  # `:dollar_endonly` keeps `$` from matching before a trailing newline.
+  # PCRE, brought as near ECMA-262 as its options go: `:unicode` without `:ucp` keeps `\d` and
+  # `\w` ASCII (on OTP 27, `\w` also takes the Latin-1 letters), and `:dollar_endonly` keeps
+  # `$` from matching before a trailing newline. No option gives ECMA-262's `\s` or `.`:
+  # `:ucp` would make `\s` Unicode's White_Space (which has U+0085 and lacks U+FEFF) and take
+  # `\d` and `\w` with it, and the newline options stop `.` at too little or too much. The
+  # moduledoc states both differences; a test pins them.
   @pattern_options [:unicode, :dollar_endonly]
 
   @annotations [

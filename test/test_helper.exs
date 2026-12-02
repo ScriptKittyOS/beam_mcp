@@ -60,9 +60,26 @@ openssl_cli? =
 if pq_required == "all" and not openssl_cli?,
   do: raise("PQ_TLS_REQUIRED=all and no OpenSSL 3.5 or later command is found: refused")
 
+# `:release_signature` (test/beam_mcp/release_signature_tool_test.exs) signs releases with keys
+# made in the test and runs tools/release_signature.exs on them, so it needs ML-DSA-87 in this
+# runtime's `:crypto` (OTP 28.1 or later on OpenSSL 3.5 or later). Asked by trying a verify,
+# not by `:crypto.supports/1`, which leaves mldsa87 out in FIPS mode where it works. Required
+# on the box leg with the rest (PQ_TLS_REQUIRED=all), so that leg cannot pass by excluding it.
+release_signature? =
+  try do
+    :crypto.verify(:mldsa87, :none, <<>>, <<0::size(4627)-unit(8)>>, <<0::size(2592)-unit(8)>>) ==
+      false
+  catch
+    _kind, _reason -> false
+  end
+
+if pq_required == "all" and not release_signature?,
+  do: raise("PQ_TLS_REQUIRED=all and ML-DSA-87 does not verify in :crypto here: refused")
+
 ExUnit.start(
   exclude:
     if(cover?, do: [:hot_reload], else: []) ++
+      if(release_signature?, do: [], else: [:release_signature]) ++
       if(pq_tls?, do: [], else: [:pq_tls]) ++
       if(pq_tls_cnsa?, do: [], else: [:pq_tls_cnsa]) ++
       if(pq_tls_mldsa?, do: [], else: [:pq_tls_mldsa]) ++

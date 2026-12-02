@@ -22,7 +22,10 @@ defmodule BeamMCP.Cursor do
 
   The bytes are `Base.url_encode64/2` (no padding) over a small JSON object carrying a
   version, the list's kind and the key. Opaque by contract: a client passes it back
-  unchanged and reads nothing from it. Stable: the same position is the same bytes. Typed:
+  unchanged and reads nothing from it. Stable: the same position is the same bytes, written
+  and read -- `decode/2` admits the bytes `encode/2` writes for a position and no other
+  spelling of them (padding, a member more, space or another order inside), so two requests
+  ask for the same page exactly when their cursors are the same string. Typed:
   a cursor made for one list is refused by another, by name, so a `tools/list` cursor sent
   to `resources/list` is an invalid-params error and not a silently wrong page. Nothing is
   signed -- a forged cursor names a position, which any client may name by other means.
@@ -41,8 +44,11 @@ defmodule BeamMCP.Cursor do
 
   @doc "Encodes the position after `key` on the list `kind`."
   @spec encode(kind(), key()) :: String.t()
-  def encode(kind, key) when is_atom(kind) and is_binary(key) do
-    %{"v" => @version, "k" => Atom.to_string(kind), "a" => key}
+  def encode(kind, key) when is_atom(kind) and is_binary(key),
+    do: spelled(Atom.to_string(kind), key)
+
+  defp spelled(kind, key) do
+    %{"v" => @version, "k" => kind, "a" => key}
     |> BeamMCP.JSON.encode!()
     |> Base.url_encode64(padding: false)
   end
@@ -51,9 +57,10 @@ defmodule BeamMCP.Cursor do
   Decodes a cursor for the list `kind`.
 
   `{:error, :malformed}` for anything that is not this codec's bytes at this version with a
-  string key; `{:error, {:kind, other}}` for a well-formed cursor made for another list,
-  `other` being that list's name as the bytes carry it -- a string, never an atom made from
-  the wire.
+  string key -- and from 1.0.2 "this codec's bytes" is exact: what `encode/2` writes for the
+  position, not another spelling that carries the same three values. `{:error, {:kind,
+  other}}` for a well-formed cursor made for another list, `other` being that list's name as
+  the bytes carry it -- a string, never an atom made from the wire.
   """
   @spec decode(kind(), term()) :: {:ok, key()} | {:error, :malformed | {:kind, String.t()}}
   def decode(kind, cursor) when is_atom(kind) and is_binary(cursor) do
@@ -63,7 +70,15 @@ defmodule BeamMCP.Cursor do
          # cursor carried a nest the body itself would have been refused for.
          {:ok, %{"v" => @version, "k" => k, "a" => key}} when is_binary(k) and is_binary(key) <-
            BeamMCP.JSON.decode(json) do
-      if k == Atom.to_string(kind), do: {:ok, key}, else: {:error, {:kind, k}}
+      cond do
+        # One position, one spelling. Everything above reads more than encode/2 writes:
+        # Base64 with padding or with the unused bits of its last character set, JSON with
+        # space, another member order, an escape for a plain character, a member more. A
+        # client hands back what it was given, so only altered bytes are refused here.
+        cursor != spelled(k, key) -> {:error, :malformed}
+        k == Atom.to_string(kind) -> {:ok, key}
+        true -> {:error, {:kind, k}}
+      end
     else
       _ -> {:error, :malformed}
     end

@@ -235,6 +235,28 @@ All notable changes to this project are documented here. The format follows
   has either now fails to start, naming it. `BeamMCP.Connectome.Declared.build/1` answers
   such a catalog `{:error, {:invalid, :catalog, message}}`, where a tool named twice was
   answered `{:error, {:graph, {:duplicate_node, id}}}`.
+- **`BeamMCP.Schema` said `pattern` reads ECMA-262's character classes. Two of them it does
+  not.** A pattern is compiled by the BEAM's PCRE. `\d`, `\w` and `$` read as ECMA-262 reads
+  them. `\s` is the six ASCII white-space characters only, so `\S` also matches the no-break
+  space, U+2028, U+2029, U+FEFF and the other spaces ECMA-262 counts as white space; and `.`
+  stops only at a line feed, not at a carriage return, U+2028 or U+2029. A host that
+  advertised `^\S+$` as "no white space" admitted `a`, a no-break space, `b`, which a client's
+  own validator refuses. The code is unchanged: no option of the library gives ECMA-262's
+  two, and translating a host's pattern is not a patch. The module's documentation now
+  states both differences, measured on OTP 27 and 28, and tells a host to write an allowlist
+  as the characters it admits (`^[A-Za-z0-9_.-]+$`); a test pins each. Who this changes: a
+  host whose pattern relies on `\S`, `[^\s]` or `.` to keep a kind of character out should
+  read it again.
+- **One page position had many cursors that were read.** `BeamMCP.Cursor` says the same
+  position is the same bytes. That held for what it wrote and not for what it read: a cursor
+  with Base64 padding, with the unused bits of its last character set, or whose JSON carried
+  space, another member order, an escape for a plain character, a line end after it or a
+  member the codec does not write was read as the same position (seven spellings tried, seven
+  read). A hop that compares cursors as strings, a cache or a rule on a request seen before,
+  then saw different requests where this server saw one. `decode/2` now admits the bytes
+  `encode/2` writes for the position and nothing else; any other spelling is the same
+  `-32602` an unreadable cursor gets. Who this changes: nobody who hands back the `nextCursor`
+  they were given, which is all MCP allows a client to do with one.
 - **The README and the threat model gave the ceiling on requests in flight as the number of
   connections.** HTTP/2 is on by default in `Bandit`, and a connection carries up to 500
   streams, each in its own process, with one more process from this Plug for a stream that
@@ -296,6 +318,77 @@ All notable changes to this project are documented here. The format follows
   `Jason.DecodeError` and is now `{:invalid_json, term}`. It stays unspecified. Jason remains
   a dependency, as the writer. `:json` reads a number of any length, so the bound in the
   entry above is the one that holds.
+
+### Fixed: the repository's tools and workflows
+
+`tools/` and `.github/` are not in the package: they are what a maintainer and a release's
+reader run from the repository. `docs/provenance.md`, which gives the reader's commands, is.
+
+- **`tools/release_signature.exs verify` could print a line reading `verified:` on a run that
+  failed.** The signature document is a file anyone can write, and its `key` field was printed
+  as it came in the failure message: a `key` holding a line break put a second line on the
+  terminal, and that line could say anything. The exit status was 1, so a script that checked
+  the status was not fooled; a person or an agent reading the terminal could be. Nothing from
+  the document is printed now but a `key` that is `sha256:` and 64 hex digits, a value from the
+  command line or a tarball is printed quoted with every character outside printable ASCII as
+  an escape, and a run that stops on anything unforeseen ends in one line, not a stacktrace.
+  The document is read up to 65,536 bytes (a real one is under 8,000).
+- **`verify` without `--package` and `--version` accepted any release the keys had signed**:
+  the other package's tarball, or an older release, in this one's place (measured with two
+  releases signed by test keys: `verified: other_pkg 9.9.8`, exit 0). Every documented command
+  gave both flags. They are now required, and a run without them exits 2. **Who this
+  changes:** a script that called `verify` with neither flag; give it both.
+- **`tools/release_signature.exs statement` read inside a tarball nothing had vouched for.**
+  The page sent a reader who had checked the signatures with OpenSSL to this command, and it
+  scanned the tarball's `metadata.config` (Erlang terms) straight away: the class `1.0.1`
+  closed in `verify`. It now takes `--against STATEMENT.txt`, compares the tarball's two digests
+  with that statement's before it reads anything inside, and exits 0 only when the tarball's
+  own metadata names the same release. **Who this changes:** anyone who ran `statement
+  <tarball>` alone; it exits 2 and says what to pass. ``docs/provenance.md`` gives the command.
+- **No test ran `verify`.** One file now does, in a VM of its own as a consumer runs it, with
+  keys made in the test: a release that verifies, and a changed tarball, another package, an
+  older version, a tarball naming itself twice, a signature by a key that is not published, and
+  the forged-line document, each of which must exit non-zero and print `verified:` nowhere.
+  The published `1.0.1` release verifies under the changed tool.
+- **The page verified a release tag with `git tag -v` after importing every key on a GitHub
+  account**, and asked the reader to compare the fingerprint by eye. `git tag -v` says "Good
+  signature" for any key in the keyring. The commands now use a keyring of their own and pass
+  only when the signature's primary key has the fingerprint the page gives.
+- **``docs/provenance.md`` said a key that signed a release stays in `release-keys/`**, with no rule for a
+  key that is compromised. It now says such a key's file is deleted, and why that matters:
+  `verify` accepts any key in the directory that a document names.
+- **`tools/advisory_watch.exs` passed over advisories it could not match.** It read each
+  locked package's repository advisories and kept only the entries whose ecosystem and package
+  name were spelled exactly as Hex spells them: an entry under the ecosystem `other`, with no
+  ecosystem, or with the name in another spelling was dropped as clean. It took the first
+  GitHub link in a package's registry entry as its repository, whatever that link was. And it
+  saw nothing filed in a repository other than the package's own. Now an entry that is not
+  plainly about another package is held to the locked version, an advisory that names no
+  package at all is `NOT MEASURED`, every GitHub repository the registry entry links to is
+  read, and GitHub's global advisory database is asked about each package and version beside
+  the repositories. Not in their place: on 2026-12-02 the global database held 7 advisories
+  for `bandit`, the newest from May, and Bandit's repository published 28. Advisory text is
+  printed quoted, as it goes into a CI log.
+- **`.github/workflows/provenance.yml`, five things a review read in it.** A manual run's `ref`
+  was given to `git show`, and what that printed to `mix local.hex`, before any step held the
+  ref to a release tag: it is now held to this run's commit or an existing `v` tag first, and
+  the Hex version read is held to a version. The built version and digest were pasted into
+  scripts by expression; they arrive through `env:`. The attest job's checkout left the job's
+  token in `.git/config`; it no longer does. Its three in-run attestation checks did not
+  name the workflow that must have attested; they do, as the consumer's check already did.
+  Tests lift the first step from the file and run it against refs that are not release tags.
+- **`tools/install-hooks.sh` pointed `core.hooksPath` at the tracked `tools/hooks/`**, and git
+  runs every hook it finds there: a branch that added `tools/hooks/post-checkout` had it run on
+  checkout, before anyone had read it, in any clone that had opted in (measured in a scratch
+  repository). The installer now copies the two hooks into the clone's own `.git/hooks`, where
+  no checkout changes them; a hook says so when the tracked file has come to differ from it,
+  and `--status` shows which. **Who this changes:** a clone that ran the installer before; run
+  it again, and it unsets the old setting. `tools/probe_install_hooks.sh` plants both cases.
+- **The `1.0.1` fix to the HTTP/2 body read had no test of its own.** `1.0.1` made the body one
+  binary where it had been a list with a cell per DATA frame. A test now reads a body a byte
+  at a time, and after 200,000 empty pieces, through an adapter that reports what the reading
+  process holds; with the list put back it fails at 1,727,361 words held against a bound of
+  100,000.
 
 ## [1.0.1] - 2026-11-30
 
