@@ -29,7 +29,6 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     Exception,
     GenServer,
     IO,
-    Integer,
     Jason,
     Kernel,
     Kernel.Utils,
@@ -54,6 +53,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :application,
     :atomics,
     :beam_lib,
+    # The template matcher's jump over a long value (Catalog.skip/4, 1.0.2): `match/2` for
+    # the next byte a token waits for, `compile_pattern/1` for the bytes it looks for.
+    :binary,
     :code,
     :crypto,
     :digraph,
@@ -109,9 +111,15 @@ defmodule BeamMCP.Boundary.PackageReachTest do
   @functions %{
     :erlang => [
       atom_to_binary: 1,
+      # Arithmetic on the template matcher's states, which are small integers read as sets
+      # of bits (Catalog.advance/5, 1.0.2); with `bor/2`, `bsl/2` and `bsr/2` below.
+      band: 2,
       binary_to_atom: 1,
       binary_part: 3,
       binary_to_integer: 1,
+      bor: 2,
+      bsl: 2,
+      bsr: 2,
       byte_size: 1,
       # The declared build stops waiting on its keeper once the keeper has answered
       # (Declared.start_xref/0, 1.0.2); flushed, so no `:DOWN` is left in a host's mailbox.

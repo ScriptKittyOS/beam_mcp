@@ -14,6 +14,25 @@ defmodule BeamMCP.Transport.Stdio do
   framing and is read, because a client that speaks it is not wrong to try, but nothing is
   written back in that form.
 
+  ## Two ways of framing, and what ends the reading
+
+  The reader is in one of two modes. In line mode every line is one message, which is the
+  framing MCP specifies. A line that begins `Content-Length:` (in any case) puts it in length
+  mode for one frame: header lines to an empty line, then the stated number of bytes. In length
+  mode the reader places every byte or it stops. A frame it can place and will not serve (a
+  length over the bound, a header line over the bound) is answered, skipped to its last byte,
+  and the loop goes on. A block it cannot place ends the loop: it is answered once, one line is
+  written to standard error, `run/1` returns `:ok`, and no more of standard input is read.
+  These are a length that is not plain decimal digits (a sign, a leading zero, any other
+  character, more than 18 digits), a second `Content-Length`, a header line that is not a
+  name, a colon and a value, and a block not ended by a line that is empty. On OTP 27 a frame
+  holding a character from U+0080 to U+00FF ends the loop too: that release hands the reader
+  characters, and for those it cannot tell one byte from two. Until 1.0.2 the reader went on
+  after such a block, by lines, and a request inside the frame was served.
+
+  A filter that stands in front of this transport has to frame the way it does, in both modes.
+  One that reads lines only does not see a request that arrives in a `Content-Length` frame.
+
   Whoever can write to this transport already has the host's privileges, which is why the
   package does not authenticate here and `BeamMCP.Transport.HTTP` requires an `:authorize`
   option with no default.
@@ -128,18 +147,40 @@ defmodule BeamMCP.Transport.Stdio do
 
   # A character is one to four bytes, so asking for a quarter of the bytes still wanted, and
   # never fewer than one character, never reads past `n`: what is read belongs to this frame
-  # and not to the next. A character that would straddle `n` is refused by name.
+  # and not to the next.
+  #
+  # Two things make the count of bytes uncertain, and each is `{:error, :uncounted}`, which
+  # ends the reading (until 1.0.2 the first was an error the loop went on from, mid-frame, and
+  # the second was not looked for). A character that straddles `n`: the stated length ends
+  # inside it. And a character from U+0080 to U+00FF: when the input holds a byte that is not
+  # UTF-8, this release hands over each byte as the Latin-1 character of the same number
+  # (measured on 27.3.4.20: ff c3 a9 arrive as three characters), so such a character was one
+  # byte on the pipe or two, and nothing here can tell which. In UTF-8 those characters are
+  # the ones that begin with the byte c2 or c3.
   defp read_chars_upto(0, acc), do: IO.iodata_to_binary(acc)
 
   defp read_chars_upto(n, acc) do
     case IO.read(:stdio, max(div(n, 4), 1)) do
-      :eof when acc == [] -> :eof
-      :eof -> IO.iodata_to_binary(acc)
-      {:error, _} = error -> error
-      data when byte_size(data) > n -> {:error, :split_character}
-      data -> read_chars_upto(n - byte_size(data), [acc, data])
+      :eof when acc == [] ->
+        :eof
+
+      :eof ->
+        IO.iodata_to_binary(acc)
+
+      {:error, _} = error ->
+        error
+
+      data when byte_size(data) > n ->
+        {:error, :uncounted}
+
+      data ->
+        if counted?(data),
+          do: read_chars_upto(n - byte_size(data), [acc, data]),
+          else: {:error, :uncounted}
     end
   end
+
+  defp counted?(data), do: not String.contains?(data, [<<0xC2>>, <<0xC3>>])
 
   defp write(device, iodata) do
     case mode() do
@@ -196,6 +237,17 @@ defmodule BeamMCP.Transport.Stdio do
       {:error, reason} ->
         write_message(refusal(reason))
         loop(server, state)
+
+      # A frame whose end this reader cannot place. It is answered, and nothing after it is
+      # read: any next read would frame the rest by a guess.
+      {:halt, reason} ->
+        write_message(refusal(reason))
+
+        report(
+          "a Content-Length frame could not be placed (#{reason}); no more of standard input is read"
+        )
+
+        :ok
     end
   end
 
@@ -231,8 +283,19 @@ defmodule BeamMCP.Transport.Stdio do
   defp refusal(:declared_frame_too_large),
     do: error(nil, -32_600, "Request frame exceeds #{@max_body_bytes} bytes")
 
-  defp refusal(reason) when reason in [:invalid_content_length, :missing_content_length],
-    do: error(nil, -32_700, "Parse error: #{reason}")
+  defp refusal(:repeated_content_length),
+    do: error(nil, -32_600, "Request frame states Content-Length twice; reading stops here")
+
+  defp refusal(:uncounted_frame),
+    do:
+      error(
+        nil,
+        -32_600,
+        "Request frame could not be counted in bytes on this runtime; reading stops here"
+      )
+
+  defp refusal(reason) when reason in [:invalid_content_length, :invalid_frame_header],
+    do: error(nil, -32_700, "Parse error: #{reason}; reading stops here")
 
   defp refusal(_decode_error), do: error(nil, -32_700, "Parse error: body is not valid JSON")
 
@@ -255,6 +318,13 @@ defmodule BeamMCP.Transport.Stdio do
       {:error, reason} ->
         {:error, reason}
 
+      # An over-long line is refused and the loop goes on, unless it began a length frame:
+      # then its length went unread with the rest of it.
+      {:too_long, head} ->
+        if content_length_header?(head),
+          do: {:halt, :invalid_content_length},
+          else: {:error, :frame_too_large}
+
       {:ok_line, line} ->
         trimmed = String.trim_trailing(line, "\r")
 
@@ -271,13 +341,16 @@ defmodule BeamMCP.Transport.Stdio do
   # runtime's append optimisation keeps that near a byte per byte -- where a list of one-byte
   # binaries cost the loop ~40 bytes of heap per byte of line (a review lane measured 46-67
   # MiB for a 1 MiB line).
+  @line_head_bytes 64
+
   defp read_line_bounded(acc \\ <<>>)
 
   # A line of exactly the bound is admitted; the byte past it is the refusal, so "exceeds"
   # is true of every line refused (until this change the boundary byte itself was refused).
+  # The caller is handed the line's first bytes, enough to tell what kind of line it refused.
   defp read_line_bounded(acc) when byte_size(acc) > @max_line_bytes do
     drain_line()
-    {:error, :frame_too_large}
+    {:too_long, binary_part(acc, 0, @line_head_bytes)}
   end
 
   defp read_line_bounded(acc) do
@@ -314,48 +387,143 @@ defmodule BeamMCP.Transport.Stdio do
   defp content_length_header?(line) do
     line
     |> binary_part(0, @content_length_bytes)
-    |> String.downcase()
+    |> String.downcase(:ascii)
     |> Kernel.==(@content_length)
   end
 
   # Legacy LSP-style framing, retained for callers written against the old behaviour.
-  # A declared length over the cap is refused by name -- and its body is read and dropped in
-  # chunks, never buffered, so that nothing of it is read as the next frame: a lane put a
-  # `tools/call` inside such a body and saw it dispatched. A header line over the line bound
-  # is refused the same way, the block's remaining headers and the declared body drained.
+  #
+  # Length mode skips bytes it does not decode: the header block, and the body of a frame it
+  # refuses. So every byte has to be placed, and one rule holds for the whole block: what
+  # cannot be placed exactly is the last thing read. Three findings of the 1.0.2 review were
+  # this reader going on after it had lost its place, each with a request inside the frame
+  # served (a real pipe, 1.0.1): a length that did not parse was answered and the block read
+  # as lines; a second `Content-Length` was skipped unread and the first one framed the body;
+  # an over-long header after a refused length ended the header skip early, so headers were
+  # counted as body and the body's tail was left on the pipe.
+  #
+  # The block is always read to its empty line first. Then:
+  #
+  #   * its length unread, a second length, or a header line that is no header: halt;
+  #   * a header line over the line bound, or a length over the cap: the stated bytes are read
+  #     and dropped in chunks, never buffered, the frame is refused by name, the loop goes on;
+  #   * otherwise the stated bytes are the body.
   defp read_legacy_framed(first_line) do
-    case parse_content_length(first_line) do
-      {:ok, length} ->
-        read_legacy_block(length)
+    <<_name::binary-size(@content_length_bytes), value::binary>> = first_line
+    length = declared_length(value)
 
-      {:error, {:declared_frame_too_large, length}} ->
+    case {rest_of_block(:exact), length} do
+      {:eof, _} ->
+        :eof
+
+      {:lost, _} ->
+        {:halt, :invalid_frame_header}
+
+      {:repeated, _} ->
+        {:halt, :repeated_content_length}
+
+      {_, :unreadable} ->
+        {:halt, :invalid_content_length}
+
+      {_, {:ok, length}} when length > @max_body_bytes ->
         drain_frame(length, :declared_frame_too_large)
 
-      {:error, _} = error ->
-        error
+      {:long_header, {:ok, length}} ->
+        drain_frame(length, :frame_too_large)
+
+      {:exact, {:ok, length}} ->
+        read_legacy_body(length)
     end
   end
 
-  defp read_legacy_block(length) do
-    case skip_remaining_headers() do
-      :ok -> read_legacy_body(length)
-      {:error, :frame_too_large} -> drain_frame(length, :frame_too_large)
-      {:error, _} = error -> error
+  # One spelling of a length: decimal digits with no sign and no leading zero, at most 18 of
+  # them, with spaces or tabs around. `Integer.parse/1` after `String.trim/1` read "+5", "05"
+  # and a value wrapped in any Unicode white space, each of which another reader may refuse or
+  # read as another number. 18 digits is under 2^63, and no pipe carries a frame that long.
+  @max_length_digits 18
+
+  defp declared_length(<<c, rest::binary>>) when c in [?\s, ?\t], do: declared_length(rest)
+  defp declared_length(<<?0, rest::binary>>), do: length_ends(rest, 0)
+
+  defp declared_length(<<d, _::binary>> = digits) when d in ?1..?9,
+    do: length_digits(digits, 0, 0)
+
+  defp declared_length(_other), do: :unreadable
+
+  defp length_digits(<<d, rest::binary>>, sum, count)
+       when d in ?0..?9 and count < @max_length_digits,
+       do: length_digits(rest, sum * 10 + (d - ?0), count + 1)
+
+  defp length_digits(rest, sum, _count), do: length_ends(rest, sum)
+
+  defp length_ends(<<c, rest::binary>>, sum) when c in [?\s, ?\t], do: length_ends(rest, sum)
+  defp length_ends(<<>>, sum), do: {:ok, sum}
+  defp length_ends(_other, _sum), do: :unreadable
+
+  # The block's remaining lines, read to the empty line that ends it whatever they hold, each
+  # under the same bound as any line (a lane sent 64 MiB on one of them and it was read
+  # whole). The answer is the worst thing seen:
+  #
+  #   * `:exact`: header lines only;
+  #   * `:long_header`: one of them was over the bound, and began as a header that is not a
+  #     length. It is dropped, and the frame still ends where its length says;
+  #   * `:repeated`: a second `Content-Length`, read or over the bound;
+  #   * `:lost`: a line that is not a header (no name, white space in the name, no colon; a
+  #     line of spaces is such a line and not the end of the block), or a read that failed.
+  defp rest_of_block(seen) do
+    case read_line_bounded() do
+      :eof ->
+        :eof
+
+      {:error, _reason} ->
+        :lost
+
+      {:too_long, head} ->
+        rest_of_block(worse(seen, header_kind(head, :long_header)))
+
+      {:ok_line, line} ->
+        case line do
+          empty when empty in ["", "\r"] -> seen
+          _ -> rest_of_block(worse(seen, header_kind(line, :exact)))
+        end
     end
   end
+
+  defp header_kind(line, plain) do
+    cond do
+      content_length_header?(line) -> :repeated
+      header_name?(line, 0) -> plain
+      true -> :lost
+    end
+  end
+
+  # A header name is one or more visible ASCII characters other than the colon that ends it.
+  defp header_name?(<<?:, _::binary>>, seen), do: seen > 0
+
+  defp header_name?(<<c, rest::binary>>, seen) when c in 0x21..0x7E,
+    do: header_name?(rest, seen + 1)
+
+  defp header_name?(_other, _seen), do: false
+
+  @block_order [:exact, :long_header, :repeated, :lost]
+
+  defp worse(a, b),
+    do: Enum.max_by([a, b], fn kind -> Enum.find_index(@block_order, &(&1 == kind)) end)
 
   defp read_legacy_body(length) do
-    case read_body(length) do
-      {:ok, body} -> decode(body)
-      {:error, :unexpected_eof} -> :eof
-      {:error, _} = error -> error
+    case read_upto(length) do
+      :eof -> :eof
+      {:error, _reason} -> {:halt, :uncounted_frame}
+      body -> decode(body)
     end
   end
 
+  # The header block is behind the reader when this runs: every byte counted here is body.
   defp drain_frame(length, reason) do
-    _ = skip_remaining_headers()
-    drain_bytes(length)
-    {:error, reason}
+    case drain_bytes(length) do
+      :ok -> {:error, reason}
+      :uncounted -> {:halt, :uncounted_frame}
+    end
   end
 
   @drain_chunk 65_536
@@ -365,45 +533,8 @@ defmodule BeamMCP.Transport.Stdio do
   defp drain_bytes(remaining) do
     case read_upto(min(remaining, @drain_chunk)) do
       :eof -> :ok
-      {:error, _} -> :ok
+      {:error, _reason} -> :uncounted
       chunk -> drain_bytes(remaining - byte_size(chunk))
-    end
-  end
-
-  # Every header line of the block is read under the same bound as the first: a lane sent
-  # 64 MiB on one of them and it was read whole.
-  defp skip_remaining_headers do
-    case read_line_bounded() do
-      :eof -> :ok
-      {:error, reason} -> {:error, reason}
-      {:ok_line, line} -> if String.trim(line) == "", do: :ok, else: skip_remaining_headers()
-    end
-  end
-
-  defp parse_content_length(line) do
-    case String.split(line, ":", parts: 2) do
-      [_name, value] ->
-        case Integer.parse(String.trim(value)) do
-          {length, ""} when length >= 0 and length <= @max_body_bytes ->
-            {:ok, length}
-
-          {length, ""} when length > @max_body_bytes ->
-            {:error, {:declared_frame_too_large, length}}
-
-          _ ->
-            {:error, :invalid_content_length}
-        end
-
-      _ ->
-        {:error, :missing_content_length}
-    end
-  end
-
-  defp read_body(length) when is_integer(length) and length >= 0 do
-    case read_upto(length) do
-      :eof -> {:error, :unexpected_eof}
-      {:error, reason} -> {:error, reason}
-      body -> {:ok, body}
     end
   end
 

@@ -885,6 +885,143 @@ defmodule BeamMCP.Transport.HTTPTest do
     end
   end
 
+  describe "Mcp-Name and Mcp-Param-* reach the host's hooks in one spelling" do
+    # The transport decodes a `=?base64?...?=` value on these headers before comparing it with
+    # the body, as the specification requires, and it accepts the encoded form for any value.
+    # `authorize/1` runs before the body is read and has only the headers. Until 1.0.2 it was
+    # handed them as sent, so a rule on the string `echo` saw `=?base64?ZWNobw==?=` for the
+    # tool the server went on to run.
+    defp sentinel(value), do: "=?base64?" <> Base.encode64(value) <> "?="
+
+    # Posts with both hooks reporting what they read, and returns {status, authorize's view,
+    # authorize_body's view} for the named header.
+    defp seen(headers, args, header) do
+      parent = self()
+      tag = make_ref()
+
+      o =
+        opts(
+          authorize: fn c ->
+            send(parent, {tag, :authorize, get_req_header(c, header)})
+            :ok
+          end,
+          authorize_body: fn c, _body ->
+            send(parent, {tag, :authorize_body, get_req_header(c, header)})
+            :ok
+          end
+        )
+
+      status = post(call_body(args), headers, o).status
+      assert_received {^tag, :authorize, first}
+
+      second =
+        receive do
+          {^tag, :authorize_body, values} -> values
+        after
+          0 -> :not_called
+        end
+
+      {status, first, second}
+    end
+
+    test "a hook that denies a tool by its Mcp-Name denies the encoded spelling too" do
+      parent = self()
+
+      deny_echo =
+        opts(
+          authorize: fn c ->
+            if get_req_header(c, "mcp-name") == ["echo"], do: {:error, :denied}, else: :ok
+          end,
+          dispatch: fn n, a, _o ->
+            send(parent, {:dispatched, n})
+            {:ok, a}
+          end
+        )
+
+      for name <- ["echo", sentinel("echo")] do
+        headers = [{@hdr, @modern}, {"mcp-method", "tools/call"}, {"mcp-name", name}]
+        assert post(call_body(%{}), headers, deny_echo).status == 403, name
+      end
+
+      refute_received {:dispatched, _}
+    end
+
+    test "both hooks read a plain value however the client spelled it" do
+      for name <- ["echo", sentinel("echo")], region <- ["us-east 1", sentinel("us-east 1")] do
+        headers = [
+          {@hdr, @modern},
+          {"mcp-method", "tools/call"},
+          {"mcp-name", name},
+          {"mcp-param-region", region}
+        ]
+
+        args = %{"region" => "us-east 1"}
+        assert {200, ["echo"], ["echo"]} == seen(headers, args, "mcp-name")
+        assert {200, ["us-east 1"], ["us-east 1"]} == seen(headers, args, "mcp-param-region")
+      end
+    end
+
+    test "a value that cannot be a plain header value stays encoded, which is its one spelling" do
+      # Not ASCII; a space at either end, which a hop trims; empty; a control character; and
+      # a value shaped like the sentinel, which a client must encode to be read as itself.
+      for value <- ["zürich", " lead", "trail ", "", "tab\there", "two\nlines", sentinel("echo")] do
+        headers = call_headers([{"mcp-param-region", sentinel(value)}])
+        expected = [sentinel(value)]
+
+        assert {200, expected, expected} ==
+                 seen(headers, %{"region" => value}, "mcp-param-region"),
+               inspect(value)
+      end
+    end
+
+    test "every Mcp-Name header is rewritten, not the first" do
+      parent = self()
+
+      o =
+        opts(
+          authorize: fn c ->
+            send(parent, {:names, get_req_header(c, "mcp-name")})
+            :ok
+          end
+        )
+
+      conn =
+        :post
+        |> conn("/mcp", Jason.encode!(call_body(%{})))
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header(@hdr, @modern)
+        |> put_req_header("mcp-method", "tools/call")
+
+      conn = %{
+        conn
+        | req_headers:
+            conn.req_headers ++ [{"mcp-name", sentinel("echo")}, {"mcp-name", sentinel("echo")}]
+      }
+
+      assert HTTP.call(conn, o).status == 200
+      assert_received {:names, ["echo", "echo"]}
+    end
+
+    test "a value that does not decode is handed over as it came, and no other header is decoded" do
+      # Base64 with non-canonical trailing bits, and bytes that are not Base64: neither is a
+      # second spelling of anything, so each is compared with the body as the text it is.
+      for raw <- [
+            "=?base64?ZWNobx==?=",
+            "=?base64?!!!?=",
+            "=?base64?ZWNobw==",
+            "=?BASE64?ZWNobw==?="
+          ] do
+        headers = [{@hdr, @modern}, {"mcp-method", "tools/call"}, {"mcp-name", raw}]
+        assert {400, [raw], [raw]} == seen(headers, %{}, "mcp-name"), raw
+      end
+
+      # Mcp-Method takes no encoding: the hook reads what was sent, and the request is refused.
+      encoded = sentinel("tools/call")
+      headers = [{@hdr, @modern}, {"mcp-method", encoded}, {"mcp-name", "echo"}]
+      assert {400, [^encoded], [^encoded]} = seen(headers, %{}, "mcp-method")
+    end
+  end
+
   describe "404 is the method-not-found case, not the -32601 code" do
     test "an unknown tool is 200 with a JSON-RPC error, not 404" do
       # The core answers -32601 for both `Method not found:` and `Unknown tool:`. Keying 404 on
