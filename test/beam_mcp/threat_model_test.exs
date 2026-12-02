@@ -247,6 +247,193 @@ defmodule BeamMCP.ThreatModelTest do
     end
   end
 
+  describe "a body at the size cap is held once while it is read" do
+    # Until 1.0.2 the reader asked Jason for ordered objects and walked them into maps: every
+    # container twice, and a list cell and a slice for each escape in a string. A 1 MiB body
+    # of empty objects needed a 93 MiB heap to decode and one string of escapes 70 MiB
+    # (measured on 1.0.1). The reader is OTP's `:json` now. Each test decodes in a process
+    # whose heap is capped, and the process dies if it grows past the cap.
+    @cap 1_048_576
+
+    test "one string of escapes costs its own size, not a cell for every escape" do
+      body = ~s(") <> String.duplicate("\\n", div(@cap - 2, 2)) <> ~s(")
+      assert byte_size(body) == @cap
+      # Measured: under 2 MiB. 1.0.1 needed 70 MiB.
+      assert decoded_within?(body, 16)
+    end
+
+    test "a body of empty objects, and one of objects holding one, are not built twice" do
+      # Measured: 22 MiB and 40 MiB. 1.0.1 needed 93 MiB for each.
+      assert decoded_within?(full_of(~s({})), 48)
+      assert decoded_within?(full_of(~s({"":{}})), 64)
+    end
+
+    test "no shape that fills the cap needs a heap past 64 MiB" do
+      # The figure docs/threat-model.md states. The costliest shape measured is the shortest
+      # string: 262,143 one-byte strings, 49 MiB on OTP 28 and 29 (78 MiB on 1.0.1). What is
+      # left is what the terms themselves cost: a list cell and a value for four bytes of body.
+      shapes = [
+        ~s({}),
+        ~s([]),
+        ~s(0),
+        ~s(0.5),
+        ~s(""),
+        ~s("a"),
+        ~S("\n"),
+        ~S("A"),
+        ~s({"k":0}),
+        ~s({"k":"v"}),
+        ~S({"k":"\n"}),
+        ~s({"a":0,"b":0}),
+        ~s([0]),
+        ~s([[]]),
+        ~s([""]),
+        ~s({"":{}}),
+        ~s(null),
+        ~s(-1),
+        ~s(1e1)
+      ]
+
+      for shape <- shapes do
+        assert decoded_within?(full_of(shape), 64), "#{shape}, repeated to the cap, passed 64 MiB"
+      end
+    end
+
+    test "the repeated-key rule holds in the reader that holds a body once" do
+      # A repeat among many keys, in the last object of a large body: found, and named.
+      many = Enum.map_join(1..50_000, ",", &~s("k#{&1}":#{&1}))
+      assert {:ok, map} = BeamMCP.JSON.decode("{" <> many <> "}")
+      assert map_size(map) == 50_000
+      assert {:error, {:duplicate_key, "k7"}} = BeamMCP.JSON.decode("{" <> many <> ~s(,"k7":0}))
+
+      assert {:error, {:duplicate_key, "z"}} =
+               BeamMCP.JSON.decode("[{" <> many <> ~s(},{"z":1,"z":2}]))
+    end
+
+    test "the key named is the first repeat in the order of the body's bytes" do
+      dup = &{:error, {:duplicate_key, &1}}
+      # A pair's own key comes before anything inside its value.
+      assert dup.("b") == BeamMCP.JSON.decode(~s({"b":1,"b":{"a":1,"a":2}}))
+      # A repeat that ends inside an earlier value comes before the outer one that ends later.
+      assert dup.("a") == BeamMCP.JSON.decode(~s({"b":{"a":1,"a":2},"b":3}))
+      assert dup.("z") == BeamMCP.JSON.decode(~s({"a":1,"b":{"z":1,"z":2},"a":2}))
+      assert dup.("z") == BeamMCP.JSON.decode(~s({"a":[{"z":1,"z":2}],"a":2}))
+      # An earlier item before a later one.
+      assert dup.("x") == BeamMCP.JSON.decode(~s([{"x":1,"x":2},{"y":1,"y":2}]))
+      # The empty key is a key.
+      assert dup.("") == BeamMCP.JSON.decode(~s({"":1,"":2}))
+    end
+
+    test "a body that is not JSON is not JSON, whatever key it repeats" do
+      for body <- [
+            ~s({"a":1,"a":2),
+            ~s({"a":1,"a":2} x),
+            ~s([{"a":1,"a":2},nul]),
+            ~s({"a":1,"a":2}{"b":1})
+          ] do
+        assert {:error, reason} = BeamMCP.JSON.decode(body)
+        refute match?({:duplicate_key, _}, reason), body
+      end
+    end
+
+    test "after the one value only JSON whitespace is admitted" do
+      assert {:ok, %{"a" => 1}} = BeamMCP.JSON.decode(~s({"a":1}) <> " \n\t\r")
+      assert {:ok, %{"a" => 1}} = BeamMCP.JSON.decode(" \n\t\r" <> ~s({"a":1}))
+
+      for tail <- ["x", "{}", ",", "\v", "\f", <<0>>, <<0xC2, 0xA0>>, "﻿", "//"] do
+        assert {:error, _} = BeamMCP.JSON.decode(~s({"a":1}) <> tail), inspect(tail)
+        assert {:error, _} = BeamMCP.JSON.decode(~s({"a":1} ) <> tail), inspect(tail)
+      end
+    end
+
+    test "what the reader admits and what it refuses, value by value" do
+      # Each line was answered the same way by 1.0.1's reader (Jason); the two were also run
+      # against each other on generated bodies before the reader changed.
+      admitted = [
+        {~s(-0), 0},
+        {~s(1E5), 1.0e5},
+        {~s([1e5, 1.0, 1]), [1.0e5, 1.0, 1]},
+        {~s(123456789012345678901234567890), 123_456_789_012_345_678_901_234_567_890},
+        {~S("😀"), "😀"},
+        {~S("\u0000"), <<0>>},
+        {~S("\/"), "/"},
+        {~s({"a":null}), %{"a" => nil}},
+        {~s([true,false,null]), [true, false, nil]},
+        {~s({"a":{},"b":[]}), %{"a" => %{}, "b" => []}}
+      ]
+
+      for {body, value} <- admitted, do: assert({:ok, value} === BeamMCP.JSON.decode(body))
+      assert {:ok, zero} = BeamMCP.JSON.decode("-0.0")
+      assert <<1::1, 0::63>> == <<zero::float>>
+
+      refused = [
+        "",
+        " ",
+        ~s(nul),
+        ~s([1,]),
+        ~s({"a":1,}),
+        ~s([01]),
+        ~s([1.]),
+        ~s([.5]),
+        ~s([+1]),
+        ~s([NaN]),
+        ~s(1e999),
+        ~s({'a':1}),
+        ~s({a:1}),
+        "﻿{}",
+        # A lone surrogate, either half, and a raw control byte in a string.
+        ~S("\ud800"),
+        ~S("\udc00x"),
+        ~S("\x41"),
+        <<?", 1, ?">>,
+        # Bytes that are not UTF-8: a stray byte, an overlong form, an encoded surrogate.
+        <<?", 0xFF, ?">>,
+        <<?", 0xC0, 0x80, ?">>,
+        <<?", 0xED, 0xA0, 0x80, ?">>
+      ]
+
+      for body <- refused do
+        assert {:error, reason} = BeamMCP.JSON.decode(body), inspect(body)
+        refute match?({:nesting, _, _}, reason)
+        refute match?({:duplicate_key, _}, reason)
+        refute match?({:number_too_long, _}, reason)
+      end
+    end
+
+    # The shape, repeated in one array until one more would pass the cap.
+    defp full_of(item) do
+      count = div(@cap - 2, byte_size(item) + 1)
+      body = "[" <> (item |> List.duplicate(count) |> Enum.join(",")) <> "]"
+      true = byte_size(body) <= @cap and byte_size(body) > @cap - 16
+      body
+    end
+
+    # Whether the body decodes in a process whose heap may not pass `mib` MiB. The body is
+    # one binary held outside the heap and the value is not sent back, so the heap measured
+    # is the reader's own.
+    defp decoded_within?(body, mib) do
+      parent = self()
+      words = div(mib * 1_048_576, :erlang.system_info(:wordsize))
+
+      {pid, ref} =
+        :erlang.spawn_opt(
+          fn -> send(parent, {:decoded, self(), match?({:ok, _}, BeamMCP.JSON.decode(body))}) end,
+          [:monitor, max_heap_size: %{size: words, kill: true, error_logger: false}]
+        )
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, :killed} ->
+          false
+
+        {:decoded, ^pid, decoded?} ->
+          Process.demonitor(ref, [:flush])
+          decoded?
+      after
+        60_000 -> flunk("no answer in 60 s")
+      end
+    end
+  end
+
   describe "a number longer than 1,024 characters is refused before the decoder runs" do
     # Jason 1.4.0 decodes an integer of any length, and a million digits to an integer and back
     # to text is quadratic. From 1.4.1 Jason refuses past 1,024, as a parse error and by a

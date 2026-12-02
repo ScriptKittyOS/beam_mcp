@@ -3,24 +3,36 @@
 
 defmodule BeamMCP.JSON do
   @moduledoc """
-  The one place the wire's JSON is read, on every transport, with the nesting bound in front
-  of the decoder; and the one place it is written, with every map's keys in sorted order.
+  The one place the wire's JSON is read, on every transport, with the nesting bound and the
+  number bound in front of the decoder; and the one place it is written, with every map's keys
+  in sorted order.
 
   The size cap a transport puts on a body (1 MiB on both) bounds how deep a body can nest --
   half its bytes, one level per bracket -- but not what decoding it costs: a 1 MiB body nested
   524 288 levels deep was measured decoding in full, 79-96 ms and a 38 MiB heap for one request,
-  about 36x the body, and refused only afterwards by its shape. The bound the README's
-  per-request figure rests on (about 1.05 MiB in flight per body at the cap) was the size
-  cap's, and the nest broke it thirty-six times over.
+  about 36x the body, and refused only afterwards by its shape.
 
-  So `decode/1` walks the bytes once before `Jason.decode/1` runs -- a state machine over the
-  binary counting `[` and `{` outside strings, with `\\\\` escapes honoured so a bracket inside a
+  So `decode/1` walks the bytes once before the decoder runs -- a state machine over the
+  binary counting `[` and `{` outside strings, with `\\` escapes honoured so a bracket inside a
   string is text -- and refuses a body whose nesting passes `max_depth/0` with
   `{:error, {:nesting, depth, max}}`, building nothing. The walk is O(bytes) and allocates
-  nothing but its counters; what it costs a well-formed request is measured in
-  `docs/threat-model.md`. A body it admits is handed to the decoder unchanged, so every other
-  answer -- a parse error, a non-object -- is the decoder's, as before, and its shape is not
+  nothing but its counters. A body it admits is handed to the decoder unchanged, so every
+  other answer -- a parse error, a non-object -- is the decoder's, and its shape is not
   promised (see `decode/1`).
+
+  ## What the bounds do not bound
+
+  The nesting bound removes one shape. It does not make a body cost its own size to decode.
+  A flat 1 MiB body of the shortest values, 262,143 one-byte strings, needs a 49 MiB heap
+  while it is read and leaves a value of about 10 MiB (measured on OTP 28 and 29; the shapes
+  are on `docs/threat-model.md`). That is what the terms cost under any decoder: a list cell
+  and a value for four bytes of body.
+
+  Until 1.0.2 the reader added to that. It asked Jason for ordered objects and walked them
+  into maps, so every container was built twice, and every escape in a string cost a list
+  cell and a slice: 93 MiB for a body of empty objects, 70 MiB for one string of escapes.
+  From 1.0.2 the reader is OTP's `:json`, which holds a body once (22 MiB and under 2 MiB for
+  those two bodies). Jason is still the writer.
 
   ## The number
 
@@ -36,11 +48,10 @@ defmodule BeamMCP.JSON do
   @max_depth 64
 
   # The longest number a body may carry, in characters: its digits, and the sign in front of
-  # them. Jason refuses an integer past 1,024 characters from 1.4.1 on, by an application
-  # environment value a host can raise, and as a parse error; before 1.4.1 it decoded an integer
-  # of any length, and turning a million digits into an integer and back into text is quadratic
-  # (about 7 s for one 1 MB request, measured on Jason 1.4.0). This bound is the package's own, read in
-  # the same walk as the nesting, so it holds whatever the decoder is or is configured to do.
+  # them. OTP's `:json` reads a number of any length. So did Jason, the reader until 1.0.2,
+  # before its 1.4.1; and turning a million digits into an integer and back into text is
+  # quadratic (about 7 s for one 1 MB request, measured on Jason 1.4.0). This bound is the
+  # package's own, read in the same walk as the nesting, so it holds whatever the decoder is.
   @max_number 1_024
 
   @doc "The deepest nesting a body may carry: `#{@max_depth}` levels."
@@ -52,8 +63,8 @@ defmodule BeamMCP.JSON do
   `{:error, {:nesting, depth, max}}` names the first depth past the bound, before a byte is
   decoded; `{:error, {:duplicate_key, key}}` names the first key an object repeats, at any
   depth. Those two reasons are promised; every other reason (a parse error) is unspecified:
-  it is the decoder's, today Jason's, and the decoder may change (OTP's `:json` was measured
-  2.3 to 2.6 times faster on bodies near the 1 MiB cap), so match `{:error, _}` for it.
+  it is the decoder's, and the decoder has changed once (Jason until 1.0.1, OTP's `:json`
+  from 1.0.2), so match `{:error, _}` for it.
 
   A number longer than #{@max_number} characters (a run of digits, with the sign in front of
   it) is refused in the same walk, before the decoder runs, with
@@ -61,27 +72,117 @@ defmodule BeamMCP.JSON do
   one in an integer does. That reason is among the unspecified ones in this release.
 
   Repeated keys are refused rather than resolved because two parsers resolve them two ways:
-  Jason keeps the first, most others the last. A hop in front of this server that routes on
-  the last `"name"` while this server executes the first is two sources of truth inside one
-  body: the disagreement the header–body match exists to close. Jason is asked for ordered
-  objects, which keep every pair, so the repeat is visible; the objects are then read once
-  into maps, which is what every caller expects. The repeat is found in the decoded objects
-  and not in the bytes on purpose: a key is compared after unescaping, as every decoder
-  compares it (`"a"` and `"\\u0061"` are one key), and a byte walk that compared raw keys
-  would miss exactly the pair a hop in front would merge. What that costs, per shape, is
-  measured on `docs/threat-model.md`: a request-sized body twice a 2 µs decode; a 1 MiB body
-  2.0–2.6× the decoder's own time, the key-dense shapes at the top of that band.
+  some keep the first, most the last. A hop in front of this server that routes on the last
+  `"name"` while this server executes the first is two sources of truth inside one body: the
+  disagreement the header–body match exists to close. The repeat is found in the decoded
+  keys and not in the bytes on purpose: a key is compared after unescaping, as every decoder
+  compares it (`"a"` and `"\u0061"` are one key), and a byte walk that compared raw keys
+  would miss exactly the pair a hop in front would merge.
+
+  As each object closes, its pairs are counted against its keys. A body in which every count
+  agrees, which is every honest body, is done: the rule costs it one length per object. A
+  body in which one differs is read a second time by a reader that names the key: the first
+  repeat in the order of the body's bytes, a pair's own key before anything inside its
+  value. A body that is not JSON is answered as not JSON, whatever it repeats. After the one
+  value only JSON whitespace is admitted. What the read costs, per shape, is measured on
+  `docs/threat-model.md`.
   """
   @spec decode(binary()) ::
           {:ok, term()}
           | {:error,
              {:nesting, pos_integer(), pos_integer()} | {:duplicate_key, String.t()} | term()}
   def decode(body) when is_binary(body) do
-    with :ok <- bound(nesting(body, 0, @max_depth)),
-         {:ok, ordered} <- Jason.decode(body, objects: :ordered_objects) do
-      maps(ordered)
-    end
+    with :ok <- bound(nesting(body, 0, @max_depth)), do: read(body)
   end
+
+  # Two reads, and nearly every body takes only the first. The first is `:json` as it comes,
+  # but for one question asked as each object closes: did it hold fewer keys than pairs? If no
+  # object did, the value is the answer. If one did, the body repeats a key, and it is read
+  # again by the slower reader below, whose only work is to say which key and to make sure the
+  # rest of the body is JSON. So a body with no repeated key, which is every honest one, costs
+  # what the decoder costs, and the repeated-key rule costs a length per object.
+  #
+  # Bytes after the one value are admitted only if they are JSON whitespace.
+  defp read(body) do
+    case :json.decode(body, :ok, %{object_finish: &object_finish/2, null: nil}) do
+      {value, :ok, rest} -> if blank?(rest), do: {:ok, value}, else: trailing()
+    end
+  catch
+    :throw, :repeated_key -> name_repeated(body)
+    :error, reason -> {:error, {:invalid_json, reason}}
+  end
+
+  # `pairs` is the object's pairs, newest first, as `:json` gathers them. An empty object is
+  # the one empty map, a constant, and costs no heap however many a body holds.
+  defp object_finish([], outer), do: {%{}, outer}
+
+  defp object_finish(pairs, outer) do
+    map = :maps.from_list(pairs)
+    if map_size(map) == length(pairs), do: {map, outer}, else: throw(:repeated_key)
+  end
+
+  defp trailing, do: {:error, {:invalid_json, :trailing_bytes}}
+
+  # The second read, for a body the first found a repeated key in. The repeat does not stop
+  # it: the key is carried up to the value that holds it and answered only once the whole body
+  # has been read as JSON, so a body that is not JSON is "not JSON" whatever it repeats. The
+  # key carried is the first in the order of the body's bytes: a pair's own key before
+  # anything inside its value, an earlier pair or item before a later one.
+  defp name_repeated(body) do
+    case :json.decode(body, nil, naming()) do
+      {value, repeated, rest} ->
+        cond do
+          not blank?(rest) -> trailing()
+          repeated == nil -> {:ok, value}
+          true -> {:error, {:duplicate_key, elem(repeated, 1)}}
+        end
+    end
+  catch
+    :error, reason -> {:error, {:invalid_json, reason}}
+  end
+
+  defp naming do
+    %{
+      array_start: &array_start/1,
+      array_push: &array_push/2,
+      array_finish: &array_finish/2,
+      object_start: &object_start/1,
+      object_push: &object_push/3,
+      object_finish: &object_named/2,
+      null: nil
+    }
+  end
+
+  # An array being read: its items, newest first, and the first repeated key met inside it.
+  defp array_start(_outer), do: {:array, [], nil}
+  defp array_push(value, {:array, items, repeated}), do: {:array, [value | items], repeated}
+
+  defp array_finish({:array, items, repeated}, outer),
+    do: {:lists.reverse(items), note(outer, repeated)}
+
+  # An object being read: its map; the first repeated key met in the pairs already read; and
+  # the first met inside the value of the pair being read, which that pair's own key, if it
+  # repeats one, comes before.
+  defp object_start(_outer), do: {:object, %{}, nil, nil}
+
+  defp object_push(key, value, {:object, map, before, inside}) do
+    repeated = before || (is_map_key(map, key) && {:repeated, key}) || inside
+    {:object, Map.put(map, key, value), repeated, nil}
+  end
+
+  defp object_named({:object, map, repeated, _inside}, outer), do: {map, note(outer, repeated)}
+
+  # What a finished value tells the value that holds it: the first repeated key inside it,
+  # unless that value has met one already.
+  defp note(outer, nil), do: outer
+  defp note(nil, repeated), do: repeated
+  defp note({:array, items, nil}, repeated), do: {:array, items, repeated}
+  defp note({:object, map, before, nil}, repeated), do: {:object, map, before, repeated}
+  defp note(outer, _later), do: outer
+
+  defp blank?(<<>>), do: true
+  defp blank?(<<c, rest::binary>>) when c in [?\s, ?\t, ?\n, ?\r], do: blank?(rest)
+  defp blank?(_other), do: false
 
   # The one writer for bytes this package puts on the wire, on every transport: every map, at
   # every depth, written with its keys in sorted order (by the text JSON carries for the key;
@@ -125,38 +226,6 @@ defmodule BeamMCP.JSON do
   defp bound({:too_deep, depth}), do: {:error, {:nesting, depth, @max_depth}}
   defp bound(:number_too_long), do: {:error, {:number_too_long, @max_number}}
 
-  # Ordered objects to maps, refusing the first repeated key met. The key set per object is
-  # the map being built: equal keys in different objects are two keys.
-  defp maps(%Jason.OrderedObject{values: pairs}) do
-    Enum.reduce_while(pairs, {:ok, %{}}, fn {key, value}, {:ok, acc} ->
-      if Map.has_key?(acc, key),
-        do: {:halt, {:error, {:duplicate_key, key}}},
-        else: put(acc, key, value)
-    end)
-  end
-
-  defp maps(list) when is_list(list) do
-    Enum.reduce_while(list, {:ok, []}, fn value, {:ok, acc} ->
-      case maps(value) do
-        {:ok, v} -> {:cont, {:ok, [v | acc]}}
-        error -> {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
-  end
-
-  defp maps(scalar), do: {:ok, scalar}
-
-  defp put(acc, key, value) do
-    case maps(value) do
-      {:ok, v} -> {:cont, {:ok, Map.put(acc, key, v)}}
-      error -> {:halt, error}
-    end
-  end
-
   # Depth outside strings. An opening bracket that would pass the bound ends the walk: the
   # refusal names the depth it reached, and nothing past it is read.
   defp nesting(<<>>, _depth, _max), do: :ok
@@ -187,7 +256,7 @@ defmodule BeamMCP.JSON do
 
   # Inside a string a bracket is text; a backslash skips the byte it escapes, so an escaped
   # quote does not end the string. An unterminated string reaches the end of the body, which
-  # is Jason's parse error to give, not a nesting refusal.
+  # is the decoder's parse error to give, not a nesting refusal.
   defp in_string(<<>>, _depth, _max), do: :ok
   defp in_string(<<?\\, _, rest::binary>>, depth, max), do: in_string(rest, depth, max)
   defp in_string(<<?", rest::binary>>, depth, max), do: nesting(rest, depth, max)

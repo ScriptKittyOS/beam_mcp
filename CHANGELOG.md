@@ -50,6 +50,26 @@ All notable changes to this project are documented here. The format follows
   than 1,024 digits after the point, decoded until now, is refused.
   `BeamMCP.JSON.decode/1` returns `{:error, {:number_too_long, 1024}}` for it; that reason is
   among the unspecified ones in this release.
+- **Decoding a body at the cap could need a 93 MiB heap, and the README said a request cost
+  its size.** The README and the threat model said each in-flight request at the cap costs
+  about 1.05 MiB and that the nesting bound keeps it there. That figure is what a body costs
+  while it is being read. Decoding a flat 1 MiB body needed a heap of up to 93 MiB (349,524
+  empty objects; 78 MiB for 262,143 one-byte strings; 70 MiB for one string of `\n` escapes;
+  measured on `1.0.1`). The reader asked Jason for ordered objects and then walked them into
+  maps, so every container was built twice, and a string of escapes cost Jason many times its
+  size. The wire is now read by OTP's `:json` (in stdlib from OTP 27, this package's floor),
+  which holds a body once: those three bodies need 22 MiB, 49 MiB and under 2 MiB (measured on
+  OTP 28 and 29). The 49 MiB is the most any shape measured needs, and it is what the terms
+  cost: a list cell and a value for four bytes of body. The README and the threat model now
+  state that figure, shape by shape, and no longer say a decode costs the body's size. A bound
+  on how many values a body may carry is not in this release. Before the reader changed, the
+  two readers were run against each other on 4.2 million generated and mutated bodies across
+  OTP 27, 28 and 29, and answered alike on every one: the same bodies admitted, the same
+  values, the same refusals, the same key named when one repeats. One thing a caller of
+  `BeamMCP.JSON.decode/1` can see: its unspecified reason for a body that is not JSON was a
+  `Jason.DecodeError` and is now `{:invalid_json, term}`. It stays unspecified. Jason remains
+  a dependency, as the writer. `:json` reads a number of any length, so the bound in the
+  entry above is the one that holds.
 
 ## [1.0.1] - 2026-11-30
 

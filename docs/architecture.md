@@ -30,7 +30,7 @@ hash and sign. The host owns everything that decides or acts; the package owns t
           |                          |
           +-----------+--------------+
                       v
-              BeamMCP.JSON          nesting bound, repeated keys, then Jason
+              BeamMCP.JSON          nesting and number bounds, repeated keys, :json
                       |
                       v
               :server module        BeamMCP.Server by default; a host wrapper may sit above it

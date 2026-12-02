@@ -62,6 +62,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :ets,
     :io,
     :io_lib,
+    # The one reader of the wire's JSON from 1.0.2 (BeamMCP.JSON.decode/1); in stdlib from
+    # OTP 27, the floor.
+    :json,
     :lists,
     :logger,
     :maps,
@@ -71,17 +74,15 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :xref
   ]
 
-  # The nine atoms that name a loadable module and occur in the compiled forms other than as
+  # The eight atoms that name a loadable module and occur in the compiled forms other than as
   # a call target: `-file`/`-compile` attributes and the compiler's own (`:file`, `:compile`,
   # `:elixir`), export lists (`:init`), a handler's message
-  # tag (`:error_logger`), a tuple tag in the canonical encoder (`:array`), `:json` -- a local
-  # function name that OTP 28 turned into a module's name, the collision this census is loud
-  # about -- and `Jason.OrderedObject`, the struct the decoder hands back for ordered objects,
-  # matched by `BeamMCP.JSON` to read each object's keys once, and built by its writer to put
-  # each map's keys in sorted order; never called, and
+  # tag (`:error_logger`), a tuple tag in the canonical encoder and in the reader that names a
+  # repeated key (`:array`), and `Jason.OrderedObject`, the struct `BeamMCP.JSON`'s writer
+  # builds to put each map's keys in sorted order; never called, and
   # `:standard_error`, the registered name of the VM's standard-error device, which the stdio
-  # transport writes its reports to (standard output is the protocol's). Exact for the
-  # OTP the gate runs; an older OTP without `json` reads one fewer.
+  # transport writes its reports to (standard output is the protocol's). (`:json` was on this
+  # list as a local function's name until 1.0.2, when the package began to call the module.)
   @named_not_called [
     :array,
     :compile,
@@ -89,7 +90,6 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :error_logger,
     :file,
     :init,
-    :json,
     :standard_error,
     Jason.OrderedObject
   ]
@@ -203,7 +203,11 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :telemetry => [attach_many: 4, detach: 1, execute: 3, list_handlers: 1],
     # One writer: BeamMCP.JSON.encode!/2 hands Jason sorted maps, so the wire's bytes do not
     # depend on a map's hash order (test/beam_mcp/wire_bytes_test.exs).
-    Jason => [decode: 2, encode!: 2],
+    # No reader: from 1.0.2 the wire is read by OTP's `:json`, below.
+    Jason => [encode!: 2],
+    # The reader of every body (BeamMCP.JSON.decode/1). It builds binaries, numbers, lists and
+    # maps from the bytes it is given and makes no atom from them.
+    :json => [decode: 3],
     Logger => [__do_log__: 4, __should_log__: 2],
     # `get/2`: the collector reads back the handler id its incarnation attached under, from its
     # own dictionary (Observed.terminate/2, 1.0.1); the HTTP watchdog's `put`/`delete` likewise.
@@ -292,7 +296,7 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     assert diffs == [], Enum.join(diffs, "\n")
   end
 
-  test "every atom in the compiled forms that names a module is a called module or one of the ten named as data",
+  test "every atom in the compiled forms that names a module is a called module or one of the nine named as data",
        %{lib: lib, edges: edges} do
     called = for {_, {m, _, _}} <- edges, m not in lib, uniq: true, do: m
     named = Boundary.module_atoms()

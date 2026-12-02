@@ -529,7 +529,10 @@ defmodule BeamMCP.ReadmeClaimsTest do
       # was pinned -- the section was added without a single entry here -- and the three wrong
       # ones were the two-line claims, the kind that look too small to need a test.
       claims("caps a single body at 1 MiB")
-      claims("about 1.05 MiB")
+      claims("about 1.05 MiB while")
+      # What a decode costs was not stated until 1.0.2, and the sentence that stood in its
+      # place said the body's size. The figure is measured in threat_model_test.exs.
+      claims("a heap of 49 MiB to decode")
       claims("a partial of exactly")
       claims("constant across six socket-buffer settings and four runs")
       claims("num_acceptors * num_connections")

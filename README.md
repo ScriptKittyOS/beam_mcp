@@ -352,8 +352,13 @@ the connection is clean, and an ordinary response is possible.
 
 `@max_body_bytes` caps a single body at 1 MiB. Three things that is **not**:
 
-- It is not an aggregate bound. Each in-flight request at the cap costs about 1.05 MiB, measured
-  linear with no plateau to 8,000 concurrent (+8.16 GiB RSS). The concurrent-request ceiling is
+- It is not an aggregate bound. Each in-flight request at the cap costs about 1.05 MiB while
+  its body is being read, measured linear with no plateau to 8,000 concurrent (+8.16 GiB RSS).
+  Decoding it costs more, for the tens of milliseconds a decode takes: a 1 MiB body made of the
+  shortest values (262,143 one-byte strings) needs a heap of 49 MiB to decode and leaves a
+  value of about 10 MiB for as long as the handler runs, while a body that is one long string
+  adds almost nothing (measured on OTP 28 and 29, shape by shape in the threat model). Size a
+  host by the decoded figure. The concurrent-request ceiling is
   your HTTP server's: for `Bandit`/`ThousandIsland` it is `num_acceptors * num_connections`,
   defaulting to 100 × 16,384 = **1,638,400**. Setting it is the host's capacity decision, and a
   number this package picked for you would be one it cannot keep.
@@ -410,7 +415,8 @@ the connection is clean, and an ordinary response is possible.
 - It bounds **nesting** separately. A body under the cap can still nest half its bytes deep,
   and decoding one that did cost a 38 MiB heap for one request (measured); so every body, on
   both transports, is refused by name past 64 levels of nesting before the decoder runs
-  (`-32600`, `400`), and the per-request figure above stays the body's size.
+  (`-32600`, `400`). That removes the one shape; what a flat body costs to decode is the
+  figure above.
 
 Every vector on the wire (refused, bounded, or delegated to your HTTP server), with the
 test that enforces each, is [`docs/threat-model.md`](docs/threat-model.md). Mount this Plug
