@@ -29,7 +29,7 @@ defmodule BeamMCP.Boundary.NoOauthNoClientTest do
     assert hits == [], "a client under lib/:\n  " <> Boundary.format(hits)
 
     for {path, n, text} <- Boundary.hits(~r/"initialize"/) do
-      assert text =~ ~r/def handle_message\(|@removed_in_modern/,
+      assert text =~ ~r/def handle_message\(|@not_methods_here/,
              "#{path}:#{n} names initialize other than as a received method: #{String.trim(text)}"
     end
   end

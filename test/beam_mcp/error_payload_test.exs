@@ -112,10 +112,10 @@ defmodule BeamMCP.ErrorPayloadTest do
     error = call(fn _n, _a, _o -> {:error, %RuntimeError{message: "it broke"}} end, %{"a" => "y"})
     assert error["result"]["isError"]
 
-    assert error["result"]["structuredContent"]["error"] == %{
-             "type" => "RuntimeError",
-             "message" => "it broke"
-           }
+    # The type alone. Until 1.0.2 the exception's message was sent with it (see the test
+    # below for what a message can hold).
+    assert error["result"]["structuredContent"]["error"] == %{"type" => "RuntimeError"}
+    refute inspect(error) =~ "it broke"
 
     at = ~U[2026-01-01 00:00:00Z]
     ok = call(fn _n, _a, _o -> {:ok, %{"at" => at, "on" => ~D[2026-01-02]}} end, %{"a" => "y"})
@@ -132,6 +132,91 @@ defmodule BeamMCP.ErrorPayloadTest do
 
     plain = call(fn _n, _a, _o -> {:error, %Plain{}} end, %{"a" => "y"})
     assert plain["result"]["structuredContent"]["error"] == %{"type" => inspect(Plain)}
+  end
+
+  # An exception's message is written by whatever raised it, and the standard ones print the
+  # term they failed on: `{:error, %KeyError{}}` out of a `Map.fetch!/2` on the host's own
+  # data sent that data to the client (measured on 1.0.1: "key :t not found in:
+  # %{token: \"SECRET\"}"). A host that wants a message sent returns a string or a map, which
+  # it wrote on purpose.
+  test "an exception the host returns reaches the client as its type, never its message" do
+    marker = "MARKER-f11"
+
+    for exception <- [
+          %KeyError{key: :t, term: %{token: marker}},
+          %MatchError{term: {:error, marker}},
+          %RuntimeError{message: "upstream said: " <> marker},
+          %ArgumentError{message: marker},
+          %Protocol.UndefinedError{protocol: Enumerable, value: marker}
+        ],
+        reason <- [exception, %{"cause" => exception}, {:failed, exception}, [exception]] do
+      r = call(fn _n, _a, _o -> {:error, reason} end, %{"a" => "y"})
+
+      assert r["result"]["isError"]
+      refute Jason.encode!(r) =~ marker, "#{inspect(exception.__struct__)}: #{inspect(r)}"
+      assert Jason.encode!(r) =~ inspect(exception.__struct__)
+    end
+
+    # The same holds in a result, where a host may put one by mistake.
+    ok =
+      call(fn _n, _a, _o -> {:ok, %{"last_error" => %RuntimeError{message: marker}}} end, %{
+        "a" => "y"
+      })
+
+    refute Jason.encode!(ok) =~ marker
+    assert ok["result"]["structuredContent"]["last_error"] == %{"type" => "RuntimeError"}
+  end
+
+  # A schema that was sound when the server started and is not when a call arrives (a catalog
+  # that reads its tools from somewhere that changed) is the host's fault, answered -32603.
+  # The message named the offending key with `inspect/1`: Elixir syntax, and the host's term.
+  defmodule Turning do
+    def capabilities do
+      schema =
+        case :persistent_term.get({__MODULE__, :bad}, nil) do
+          nil -> %{"type" => "object"}
+          bad -> bad
+        end
+
+      %{
+        tools: [
+          %BeamMCP.ToolSpec{
+            name: :widget,
+            command_class: :observe,
+            mode: :read_only,
+            description: "d",
+            input_schema: schema
+          }
+        ],
+        resources: [],
+        prompts: []
+      }
+    end
+  end
+
+  test "a schema that turns bad after startup is refused without the host's key in Elixir syntax" do
+    on_exit(fn -> :persistent_term.erase({Turning, :bad}) end)
+    state = Server.new(catalog: Turning, dispatch: ok_dispatch())
+
+    for bad <- [
+          %{"type" => "object", "properties" => %{secret_mode: %{"type" => "string"}}},
+          %{"type" => "object", secret_keyword: true},
+          %{"type" => "object", "properties" => %{{:secret, "tuple"} => %{}}}
+        ] do
+      :persistent_term.put({Turning, :bad}, bad)
+
+      {_state, r} =
+        Server.handle_message(state, %{
+          "jsonrpc" => "2.0",
+          "id" => 1,
+          "method" => "tools/call",
+          "params" => %{"name" => "widget", "arguments" => %{}}
+        })
+
+      assert r["error"]["code"] == -32_603
+      refute r["error"]["message"] =~ "secret", r["error"]["message"]
+      refute elixir_syntax?(r["error"]["message"]), r["error"]["message"]
+    end
   end
 
   test "every error result is still flagged isError" do

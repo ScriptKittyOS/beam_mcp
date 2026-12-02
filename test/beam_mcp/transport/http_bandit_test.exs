@@ -553,6 +553,21 @@ defmodule BeamMCP.Transport.HTTPBanditTest do
       assert state == :closed
     end
 
+    test "a 415 ends the connection instead of draining the body it refused" do
+      # The two sites 1.0.2 added in front of the body read: a body marked with a coding, and
+      # a second Content-Type line (the helper writes the first). Each inherits the close from
+      # the step it was added to; pinned here, on a socket, so that stays true.
+      for headers <- [[{"content-encoding", "gzip"}], [{"content-type", "text/plain"}]] do
+        port = listen([])
+
+        {bytes, state} = exchange(port, unfinished("POST", headers), 1)
+
+        assert String.contains?(bytes, "HTTP/1.1 415")
+        assert closes?(bytes)
+        assert state == :closed
+      end
+    end
+
     test "a refusal over the adapter's drain cap now announces the close it always did" do
       # THE CASE WHERE THE CLIENT WAS TOLD NOTHING. Above bandit's 8_000_000-byte drain cap the
       # drain fails, the adapter logs `Unable to read remaining data in request body` and drops

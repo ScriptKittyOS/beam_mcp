@@ -138,9 +138,13 @@ defmodule BeamMCP.Connectome.Observed do
   @doc "The number of rows: the number of distinct edges observed."
   @spec size(atom()) :: non_neg_integer()
   def size(name) do
-    case :ets.whereis(name) do
-      :undefined -> 0
-      tid -> :ets.info(tid, :size)
+    with tid when tid != :undefined <- :ets.whereis(name),
+         size when is_integer(size) <- :ets.info(tid, :size) do
+      size
+    else
+      # No table, or one that went between the lookup and the read (`info/2` then answers
+      # `:undefined`, which is not a size).
+      _ -> 0
     end
   end
 
@@ -233,6 +237,12 @@ defmodule BeamMCP.Connectome.Observed do
       :undefined -> {:error, :not_started}
       tid -> {:ok, :ets.tab2list(tid)}
     end
+  rescue
+    # The table can go between the lookup and the read: the collector died, and its table
+    # with it. `tab2list/1` then raises, where every reader promises the not-started answer
+    # (4 of 200,000 reads raised with the collector killed every millisecond, on 1.0.1). A
+    # table by that name that this process may not read is the same case to a reader.
+    ArgumentError -> {:error, :not_started}
   end
 
   # The table is public, and observe/5 is a host's to call. A row of another shape -- an

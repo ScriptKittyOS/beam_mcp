@@ -125,6 +125,107 @@ All notable changes to this project are documented here. The format follows
   a run. The exception: the dot-segment rule of the entry above is now asked of every way to
   place the variables, where a first cut asked it of one. No regular expression is compiled
   per read any more. The reach census gains `:binary` (the search) and four bit operations.
+- **Over HTTP, a request was served whatever it said its body was** (since the first release).
+  Neither `Content-Type` nor `Content-Encoding` was read: a `tools/call` sent as `text/plain`,
+  or marked `content-encoding: gzip` over plain JSON, was answered 200 and the tool ran. A
+  proxy or filter in front that inspects the bodies it is told are JSON inspected none of
+  those. The body is read as UTF-8 JSON and as nothing else, so a request that says otherwise
+  is now refused with `415` before the body is read and before `authorize/1` is asked: any
+  `Content-Encoding` but `identity`, and a `Content-Type` that is not `application/json`,
+  alone or with `charset=utf-8` (a second `Content-Type` line, a second `charset` or any other
+  parameter is refused too). The `415` carries `Accept` or `Accept-Encoding` naming what is
+  read. A request with no `Content-Type` is still served, because the specification does not
+  ask a client to send one; a host behind a filter that inspects only labelled JSON refuses
+  the absence in `authorize/1` (`docs/threat-model.md` has the line). What this changes for a
+  client: one that posts JSON under another label is refused, and `curl -d` without a
+  `content-type: application/json` header is one, since it labels the body a form.
+- **A request was served whatever its `id` was.** MCP's request id is a string or an integer
+  and must not be null. A `tools/call` whose id was `null`, an object, a boolean or `1.5` ran
+  the tool and was answered with that id. A reader of JSON-RPC takes a null id for a
+  notification, so a hop in front saw a message nothing would answer while the tool ran behind
+  it. An id of any other type is now refused `-32600` with a null id, and nothing is done for
+  the message: by the core ahead of every method, and by both transports ahead of every other
+  check (`400` over HTTP). A number written with a fraction or an exponent is not an id
+  either, `1.0` included: it is read as a float, and an answer must carry the id that was
+  sent.
+- **A message with an id could be acted on and never answered.** `exit` and
+  `notifications/initialized` are notifications. Sent with an id, each was acted on (the stdio
+  loop ended; the session was marked initialized) and got no response: over HTTP, `202` and no
+  body. With an id they are now requests by a name that is no method: `-32601`, and nothing is
+  done. Over HTTP `shutdown` was answered `200` with a result although there is no session to
+  end; it is now `404` / `-32601`, as `initialize` and `ping` are, and `exit` without an id is
+  accepted and dropped before the server sees it. A module passed as `:server` that returns no
+  response to a request (a message with an id and a method) is now answered for: `-32603` with
+  the id, and a log line naming the module. Before, its client waited.
+- **A protocol version that was not a string was answered as a version the server lacks**:
+  `-32022` with `"requested": null` (or the number), where the schema says `requested` is a
+  string; over HTTP a null version also skipped the comparison with the header. It is now
+  `-32602` naming the field, `400` over HTTP, in `params._meta` and in `initialize`. An
+  `initialize` whose `protocolVersion` was `null` or `false` was served as `2025-11-25` and is
+  now refused; one with no `protocolVersion` is served as before.
+- **A fault in the host's code could write a client's text into the host's log, as lines of
+  its own** (since the first release). A fault was logged as it was raised, with only the
+  stacktrace reduced to arities. A tool that raised with its argument in the message gave a
+  client the log: measured on `1.0.1`, one `tools/call` whose argument held a line break, a
+  forged log line and a terminal escape wrote ten lines with the escape intact, over HTTP to
+  `Logger` and on stdio to standard error, which an MCP client application often shows to its
+  own model; a 1 MB argument wrote 1,000,979 bytes. An exit carried more than a message: an
+  `authorize/1` that called `GenServer.call(pid, {:check, conn})` on a dead process logged
+  the conn, `Authorization` header included, and so did a hook that failed to match the conn
+  (a `MatchError` prints its term). A fault is now one line of at most 4,096 bytes: the
+  exception's type; the message it holds, if it holds one as a string, in quotes, cut at 256
+  bytes, with control characters, line separators and bidirectional controls written as
+  escapes; for an exception whose message is computed from its fields, an exit or a throw,
+  the shape of the term and none of its values (`{:noproc, GenServer.call/3}`); then the
+  frames. Measured on the fix: the same requests write one line each, 1,008 and 1,240 bytes
+  on stdio, with no escape and no header value. A host that wants the reason as raised has
+  it in the `[:beam_mcp, :dispatch, :exception]` telemetry event. A reason the host returns
+  from `authorize/1` or `authorize_body/2` is still logged as a term, now on one line and cut
+  at 1,024 bytes; a hook that returns something else is told the shape of what it returned.
+  A result that cannot be written as JSON (a string that is not UTF-8) is still a
+  `Jason.EncodeError` and a `-32603`; its message no longer quotes the bytes.
+- **An exception the host returned was sent to the client with its message.** `1.0.1` made
+  `{:error, exception}` from a dispatch encodable as the exception's type and message. A
+  message is written by whatever raised the exception, and the standard ones print the term
+  they failed on: a host that returned a `KeyError` from a lookup in its own data sent the
+  client `key :t not found in: %{token: "SECRET"}` (measured on `1.0.1`). An exception is now
+  its type alone, as any other struct is. A host that wants a client to read a message
+  returns the message: `{:error, Exception.message(e)}` or a map of its own.
+- **A schema that turned bad after startup was refused with the host's key in Elixir
+  syntax**: `-32603` with `property name :mode is not a string`. It now reads
+  `a property name is an atom, not a string`. The startup check is unchanged.
+- **A request that carried `_meta` could be handed the capabilities of an earlier
+  `initialize`.** A request that names its revision in `params._meta` is served from what it
+  carries. On stdio, one that named `2025-11-25` and carried no capabilities was handed the
+  ones the last `initialize` declared, so a host that gates on declared capabilities read a
+  session's where the request had none. It is now handed its own or `nil`. A request with no
+  `_meta` is the session's, as before. A second `initialize` is accepted and replaces what
+  the first declared, as before; that is now documented.
+- **`supported_versions: ["2026-07-28"]` still served `2025-11-25` to a request that named no
+  revision.** The option narrowed what a request could name in `params._meta`, and a request
+  with no `_meta` is served as `2025-11-25`: on such a server `tools/list`, `tools/call` and
+  `ping` without `_meta` were served, and `initialize` asking for `2026-07-28` was answered
+  as a handshake (measured on `1.0.1`). Now a request with no `_meta` is refused, `-32602`
+  naming the member it lacks and nothing run, and every `initialize` is refused, `-32022`
+  listing the versions served. `server/discover`, `shutdown` and notifications are served as
+  before. **Who this changes:** a stdio host that passes `supported_versions:` without
+  `"2025-11-25"`; a client of such a host that sent `initialize` or requests without `_meta`
+  is now refused where it was served. The default serves both revisions and is unchanged,
+  and the HTTP transport always refused these.
+- **`BeamMCP.Connectome.Observed.snapshot/1` could raise where its spec says
+  `{:error, :not_started}`.** If the collector died between the lookup of its table and the
+  read, the read raised `ArgumentError` (0 to 7 times in 200,000 reads while the collector
+  was killed every millisecond, over four runs on `1.0.1`). `snapshot/1`, `latency/1`,
+  `rows/1` and `size/1` now answer the not-started case.
+- **The docs did not say what a module passed as `:server` keeps, or what it is handed.** On
+  stdio, when `handle_message/2` raises, the loop goes on with the state from before that
+  message, so a module that changes its state and then faults has lost the change unless it
+  catches the fault itself. The core's checks on a message (the `jsonrpc` member, where
+  `_meta` sits) are the core's: a message the module answers without the core is held to
+  what the module checks. A batch and a message whose `id` is not a string or an integer
+  are refused by both transports before the module is called. Stated in the README and on
+  the callback, with tests. `docs/connectome-observed.md` now says that an observed edge
+  records a call that reached the host's dispatch, whatever dispatch answered.
 - **A connectome read whose client went away left an `:xref` server behind, for the life of
   the VM** (measured on `1.0.1`; the code is the same from `0.4.0`, by reading it).
   `BeamMCP.Connectome.Declared.build/1`

@@ -193,7 +193,26 @@ defmodule BeamMCP.JSON do
   # its own `Jason.Encoder`'s, left as it is.
   @doc false
   @spec encode!(term(), keyword()) :: String.t()
-  def encode!(term, opts \\ []), do: Jason.encode!(sorted(term), opts)
+  def encode!(term, opts \\ []) do
+    case Jason.encode(sorted(term), opts) do
+      {:ok, json} ->
+        json
+
+      # The encoder's message quotes what it refused (`invalid byte 0xFF in <<255, 83, ...>>`),
+      # and what it refused is the host's data or a client's. The fault keeps its type and
+      # loses the quote, so no log line this package writes about it carries the bytes.
+      {:error, %{message: message} = refused} when is_binary(message) ->
+        raise %{
+          refused
+          | message: "a value could not be written as JSON; its bytes are not shown"
+        }
+
+      # A value with no encoder: the exception holds the value in a field, not in a string,
+      # and a fault's line writes the shape of a field.
+      {:error, refused} ->
+        raise refused
+    end
+  end
 
   defp sorted(%{__struct__: _} = struct), do: struct
 

@@ -240,8 +240,11 @@ showed. It refuses rather than guesses, and it is not a general validator.
 
 **stdio**: `BeamMCP.Transport.Stdio.run/1`, newline-delimited JSON-RPC over a pipe. Standard
 output is the protocol's: the transport writes nothing else there, and reports a host fault on
-standard error. A host running stdio must keep its own output off standard output too, which
-for Elixir's `Logger` means its console handler writing to standard error
+standard error, as one line of at most 4,096 bytes: the exception's type and the message it
+holds, escaped and cut, or the shape of an exit's term, never the values a call was made with
+(both transports; the [threat model](docs/threat-model.md) has the rule). A host running
+stdio must keep its own output off standard output too, which for Elixir's `Logger` means its
+console handler writing to standard error
 (`config :logger, :default_handler, config: [type: :standard_error]`).
 
 **HTTP**: `BeamMCP.Transport.HTTP`, a `Plug` serving the `2026-07-28` stateless model at one
@@ -255,7 +258,19 @@ that answers a method itself and hands the rest to `BeamMCP.Server`, or holds th
 multi-round-trip request the core will never hold. Pass nothing and nothing changes. The
 callbacks are declared on `BeamMCP.Server`, so a wrapper writes `@behaviour BeamMCP.Server`;
 the transport checks the exports at init, not the declaration, and raises naming them. The seam
-carries no state and decides no authority: what the wrapper does is the wrapper's business.
+carries no state and decides no authority: what the wrapper does is the wrapper's business,
+with one exception: a wrapper that returns no response to a request (a message with an id and
+a method) is answered for by the transport, `-32603`, and the fault is logged.
+
+Three things a wrapper's author needs to know. **A fault loses the state it changed.** On
+stdio, when `handle_message/2` raises, the transport answers `-32603` and goes on with the
+state from before that message; a wrapper that counts, or records a round trip, and then
+calls a core whose dispatch raises has lost that change unless it catches the fault itself.
+(Over HTTP every request has a state of its own.) **The core's checks are the core's.** A
+message a wrapper answers without handing it to `BeamMCP.Server` has passed only what the
+wrapper checks: the core refuses a message with no `jsonrpc` member or a top-level `_meta`,
+and a wrapper that answers one has answered it. **Two things never reach it:** a batch, and a
+message whose `id` is not a string or an integer; both transports refuse those first.
 
 **If you add `plug` to a host that already has this package compiled, run
 `mix deps.compile beam_mcp --force`.** The module is guarded by `Code.ensure_loaded?(Plug)`,
@@ -429,6 +444,14 @@ test that enforces each, is [`docs/threat-model.md`](docs/threat-model.md). Moun
 ahead of `Plug.Parsers` or exclude its path: behind the parsers the body is already consumed
 and every request is a parse error.
 
+**The body is JSON, and a request that says otherwise is refused.** A `Content-Type` that is
+not `application/json` (alone or with `charset=utf-8`) and any `Content-Encoding` but
+`identity` are answered `415` before the body is read and before `authorize/1` is asked, so
+what a proxy in front inspects as JSON is what this Plug serves as JSON. A request with no
+`Content-Type` is served: the specification does not ask a client to send one. If a filter in
+front of your server inspects only bodies labelled JSON, refuse the absence in `authorize/1`,
+which is handed the headers.
+
 **A refusal issued before the body is read ends the connection, and says so.** The `Origin`
 `403`, the `405`, `authorize/1`'s refusals and the body-cap `413` are all issued before this
 Plug has read the request body, so each carries `connection: close`. Without it your server reads
@@ -569,6 +592,13 @@ one legacy revision.
 `server/discover`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`,
 `prompts/list`, `prompts/get`, `tools/call`, `shutdown`, `exit` at both eras; `initialize` and
 `notifications/initialized` at legacy only.
+
+A request's `id` is a string or an integer. Any other id, `null` and `1.0` included, is refused
+`-32600` with a null id and nothing is done for the message. A message with an id and a method
+is a request and is answered: `exit` and `notifications/initialized` are notifications, and
+with an id they are method not found. `shutdown` and `exit` are this package's own and end a
+stdio loop; over HTTP, where there is no session, they are method not found, as `initialize`
+and `ping` are.
 
 **A revision, not a carrier, decides the semantics.** `params._meta` (the request's `_meta`
 lives inside `params`, the schema's one position; a `_meta` at the top level of the request is

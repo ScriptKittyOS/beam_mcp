@@ -47,7 +47,9 @@ bytes a consumer signs: a secret in a name is published.
 `BeamMCP.Connectome.Observed` is a process the host adds to its own supervision tree and
 names; the package starts nothing. Running, it owns one ETS set and one handler on `:stop`
 and `:exception`: a call that returned and a call that raised are both an attempt, and the
-edge is the attempt. Each attempt is one row keyed by the edge's identity (the server node,
+edge is the attempt. An attempt is a `tools/call` that passed validation and reached the
+host's dispatch, whatever dispatch answered: one it refused with `{:error, :forbidden}`
+leaves an edge like any other. An edge says a call was made, not that the host allowed it. Each attempt is one row keyed by the edge's identity (the server node,
 the tool node, `:invoke`), holding a count and a latency summary; a repeated call is the
 same row with the count incremented, so the table is bounded by the number of distinct
 edges and never by the number of calls. Writes happen in the caller's process, into a

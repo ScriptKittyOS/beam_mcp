@@ -147,7 +147,7 @@ defmodule BeamMCP.Schema do
         continue_or_halt(check_schema(sub, "#{where}, property #{name}"))
 
       {name, _sub}, :ok ->
-        {:halt, {:error, "#{where}: property name #{inspect(name)} is not a string"}}
+        {:halt, {:error, "#{where}: a property name is #{kind_of(name)}, not a string"}}
     end)
   end
 
@@ -203,7 +203,17 @@ defmodule BeamMCP.Schema do
     do: {:error, "#{where} uses #{key}, which this server does not enforce"}
 
   defp check_keyword(key, _value, where),
-    do: {:error, "#{where} uses #{inspect(key)}, which is not a JSON keyword"}
+    do: {:error, "#{where} has a key that is #{kind_of(key)}, not a string: not a JSON keyword"}
+
+  # What a key is, not the key: this text is the host's at startup, and a client's when a
+  # schema turns bad after it (answered -32603), where the key written as `inspect/1` writes
+  # it was the host's term in Elixir syntax.
+  defp kind_of(key) when is_atom(key), do: "an atom"
+  defp kind_of(key) when is_number(key), do: "a number"
+  defp kind_of(key) when is_tuple(key), do: "a tuple"
+  defp kind_of(key) when is_list(key), do: "a list"
+  defp kind_of(key) when is_map(key), do: "a map"
+  defp kind_of(_key), do: "a term"
 
   defp proper_list?([]), do: true
   defp proper_list?([_ | tail]), do: proper_list?(tail)

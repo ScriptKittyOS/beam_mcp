@@ -96,7 +96,10 @@ if Code.ensure_loaded?(Plug) do
         `http_2_options: [enabled: false]` removes HTTP/2 from the listener). A body must declare its
         length; `transfer-encoding: chunked` is refused with `411` before the read, since a
         chunked body is read chunk by chunk on a per-chunk clock that no deadline above it can
-        bound. The `408` is this Plug's
+        bound. The body is read as UTF-8 JSON and as nothing else: a `Content-Type` that is
+        not `application/json` (alone or with `charset=utf-8`) and any `Content-Encoding` but
+        `identity` are refused with `415` before the read; a request with no `Content-Type`
+        is served. The `408` is this Plug's
         JSON-RPC refusal, with `connection: close` over HTTP/1.1 (over HTTP/2 the stream ends
         with the response); nothing is written to the host's log for it: the adapter's own
         error-level line at its read timeout no longer fires, since the deadline is this Plug's.
@@ -221,7 +224,16 @@ if Code.ensure_loaded?(Plug) do
     # carrier. Before this, `initialize` over HTTP was answered 200 with
     # `protocolVersion: "2025-11-25"` -- a caller declaring the modern revision handed a
     # different revision's version number, while the README said it was not implemented.
-    @removed_in_modern ["ping", "initialize", "notifications/initialized"]
+    #
+    # `shutdown` and `exit` are in no revision. They are this package's own, and they end a
+    # stdio loop. There is no loop here and no session: the core's state is built for one
+    # request and dropped with it. Until 1.0.2 a `shutdown` was answered 200 with a modern
+    # result all the same, telling the caller something had ended when nothing had, and an
+    # `exit` carrying an id was answered 202 with no body. The rule that holds the list: a
+    # method whose clause in the core changes the state it is handed has nothing to change
+    # here, so it is not a method here. A census reads those clauses from the core's source
+    # and holds each one to this list.
+    @not_methods_here ["ping", "initialize", "notifications/initialized", "shutdown", "exit"]
 
     # This Plug's own options; everything else in the keyword list belongs to the server's
     # new/1. Derived by exclusion rather than by naming what to keep: a `Keyword.take` list
@@ -451,7 +463,7 @@ if Code.ensure_loaded?(Plug) do
         throw(raised)
 
       kind, reason ->
-        Logger.error(Exception.format(kind, reason, arities(__STACKTRACE__)))
+        Logger.error(BeamMCP.Fault.line(kind, reason, __STACKTRACE__))
         crash_response(conn)
     end
 
@@ -510,18 +522,19 @@ if Code.ensure_loaded?(Plug) do
     # A COUNT IS NOT A CHECK, and this comment says so because the first version of it got the
     # count wrong, and the second version went stale when a release added sites. BOTH greps
     # match this comment quoting them, which is a self-correction this repository has already
-    # recorded once and reproduced here. The second returns twenty-two lines at the time of
+    # recorded once and reproduced here. The second returns twenty-six lines at the time of
     # writing, of which three are not refusal sites at all: the quotation above, `handle/2`'s
     # `else` answering one, and the line just below that closes one. Read where each of the
     # rest lands; do not count them.
     #
-    # TEN refusal sites are at or before the body read: the Origin 400 (not UTF-8) and 403,
-    # the 405, the 411, `authorize/1`'s 500, its 403 and its contract-violation 403, and
-    # `read_body_bounded/2`'s own 400, 413 and 408. When this was derived there were seven,
+    # TWELVE refusal sites are at or before the body read: the Origin 400 (not UTF-8) and
+    # 403, the 405, the 411, the two 415s (a content coding, a media type), `authorize/1`'s
+    # 500, its 403 and its contract-violation 403, and `read_body_bounded/2`'s own 400, 413
+    # and 408. When this was derived there were seven,
     # and exactly one of them -- the 413 -- called `close_after/1` for itself; the other six
     # did not. Fixing the named ones and leaving the rest is how the same header defect was
     # found twice in this module already, so a step added to this function inherits the
-    # behaviour instead of needing a new finding -- the 411 and the 408 did.
+    # behaviour instead of needing a new finding -- the 411, the 408 and the two 415s did.
     #
     # `decode/2` and everything after it are on the far side: the body is read by then, the
     # connection is clean, and a refusal there keeps it. That is pinned in both directions.
@@ -530,6 +543,8 @@ if Code.ensure_loaded?(Plug) do
         with {:ok, conn} <- check_origin(conn, opts.allowed_origins),
              {:ok, conn} <- check_method(conn),
              {:ok, conn} <- check_length_declared(conn),
+             {:ok, conn} <- check_content_coding(conn),
+             {:ok, conn} <- check_content_type(conn),
              conn = one_spelling(conn),
              {:ok, conn} <- authorize(conn, opts.authorize) do
           read_body_bounded(conn, opts.read_timeout, opts.connection_timeout)
@@ -541,6 +556,11 @@ if Code.ensure_loaded?(Plug) do
       end
     end
 
+    # The adapter's reason for a failed read, as a word: `closed`, `timeout`. A reason that is
+    # not an atom is not written into an answer.
+    defp read_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+    defp read_error(_reason), do: "the read failed"
+
     # Answering a crash must not itself crash: the payload is a constant, so there is nothing
     # in it that can fail to encode.
     # A fault of this package's own code: logged with arities only, answered -32603 inside the
@@ -549,7 +569,7 @@ if Code.ensure_loaded?(Plug) do
     # back through `adapter/1`, and a status on an exception this package raised is not the
     # adapter speaking.
     defp fault_response(conn, exception, stacktrace, id) do
-      Logger.error(Exception.format(:error, exception, arities(stacktrace)))
+      Logger.error(BeamMCP.Fault.line(:error, exception, stacktrace))
       send_json(conn, 500, error(id, -32_603, "Internal error"))
     end
 
@@ -606,14 +626,17 @@ if Code.ensure_loaded?(Plug) do
     defp authorize_body(conn, body, authorize_body_fun) do
       case host_call(fn -> authorize_body_fun.(conn, body) end) do
         {__MODULE__, :host_fault, kind, reason, stacktrace} ->
-          Logger.error(Exception.format(kind, reason, stacktrace))
+          Logger.error(BeamMCP.Fault.line(kind, reason, stacktrace))
           {:refused, conn, 500, error(nil, -32_603, "Internal error")}
 
         :ok ->
           {:ok, conn}
 
         {:error, reason} ->
-          Logger.info(fn -> "beam_mcp: refused by host authorize_body/2: #{inspect(reason)}" end)
+          Logger.info(fn ->
+            "beam_mcp: refused by host authorize_body/2: #{BeamMCP.Fault.brief(reason)}"
+          end)
+
           {:refused, conn, 403, error(nil, -32_600, "Forbidden")}
 
         other ->
@@ -621,7 +644,7 @@ if Code.ensure_loaded?(Plug) do
           # {:error, _} has a bug, and guessing which way it meant would be answering an
           # authorization question on its behalf.
           Logger.error(fn ->
-            "beam_mcp: authorize_body/2 must return :ok or {:error, reason}, got: #{inspect(other)}"
+            "beam_mcp: authorize_body/2 must return :ok or {:error, reason}, got: #{BeamMCP.Fault.shape(other)}"
           end)
 
           {:refused, conn, 403, error(nil, -32_600, "Forbidden")}
@@ -675,6 +698,72 @@ if Code.ensure_loaded?(Plug) do
       end
     end
 
+    # WHAT THE BODY SAYS IT IS. The body is read as UTF-8 JSON and as nothing else: no
+    # coding is undone and no other media type is parsed. Until 1.0.2 the two headers that
+    # say what a body is were never read, so a `tools/call` sent as `text/plain`, or marked
+    # `content-encoding: gzip` over plain JSON, was answered 200 and the tool ran. A hop in
+    # front that inspects the bodies it is told are JSON inspected none of those, and one
+    # that undoes a coding before it looks was looking at something else. A request that
+    # says its body is not what this server will read it as is refused with 415 (RFC 9110
+    # 15.5.16, which also asks for the two response headers), before the body is read and
+    # before the host's hook is asked.
+    #
+    # `identity` names no coding and is admitted, alone. Every line is read: a second line
+    # that names a coding is a coding.
+    defp check_content_coding(conn) do
+      if Enum.all?(get_req_header(conn, "content-encoding"), &identity?/1) do
+        {:ok, conn}
+      else
+        {:refused, put_resp_header(conn, "accept-encoding", "identity"), 415,
+         error(
+           nil,
+           -32_600,
+           "Request Content-Encoding is refused: the body is read as sent, and no coding is undone"
+         )}
+      end
+    end
+
+    # Optional whitespace around a field value (spaces and tabs) is not part of it.
+    @identity ~r/\A[ \t]*identity[ \t]*\z/i
+
+    defp identity?(value), do: Regex.match?(@identity, value)
+
+    # The media type is `application/json`, with no parameter or with `charset=utf-8` and
+    # no other. That is one reading: a `charset` naming anything else says the bytes are not
+    # what this server decodes them as, and a parameter this server does not know, a second
+    # `charset`, a second type or a second line is a value two readers can take two ways.
+    # The refusal does not repeat the header.
+    #
+    # A REQUEST WITH NO CONTENT-TYPE IS SERVED. Neither revision of the specification asks a
+    # client to send one, so refusing its absence would refuse conforming clients. What that
+    # leaves is on the threat-model page: a hop that inspects only what is labelled JSON does
+    # not inspect an unlabelled body, and a host behind one refuses the absence in
+    # `authorize/1`, which is handed the headers.
+    @json_type ~r/\A[ \t]*application\/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?[ \t]*\z/i
+
+    defp check_content_type(conn) do
+      case get_req_header(conn, "content-type") do
+        [] ->
+          {:ok, conn}
+
+        [value] ->
+          if Regex.match?(@json_type, value), do: {:ok, conn}, else: unsupported_type(conn)
+
+        _several ->
+          unsupported_type(conn)
+      end
+    end
+
+    defp unsupported_type(conn) do
+      {:refused, put_resp_header(conn, "accept", "application/json"), 415,
+       error(
+         nil,
+         -32_600,
+         "Request Content-Type is not application/json (with charset utf-8 or none); " <>
+           "the body is not read"
+       )}
+    end
+
     # The host decides who may call. What it returns MUST NOT reach the caller: an earlier
     # version interpolated `inspect(reason)` into the 403 body, and a lane recovered a planted
     # bearer token and database URL from it -- pre-authentication, on the one branch that is
@@ -682,21 +771,24 @@ if Code.ensure_loaded?(Plug) do
     defp authorize(conn, authorize_fun) do
       case host_call(fn -> authorize_fun.(conn) end) do
         {__MODULE__, :host_fault, kind, reason, stacktrace} ->
-          Logger.error(Exception.format(kind, reason, stacktrace))
+          Logger.error(BeamMCP.Fault.line(kind, reason, stacktrace))
           {:refused, conn, 500, error(nil, -32_603, "Internal error")}
 
         :ok ->
           {:ok, conn}
 
         {:error, reason} ->
-          Logger.info(fn -> "beam_mcp: refused by host authorize/1: #{inspect(reason)}" end)
+          Logger.info(fn ->
+            "beam_mcp: refused by host authorize/1: #{BeamMCP.Fault.brief(reason)}"
+          end)
+
           {:refused, conn, 403, error(nil, -32_600, "Forbidden")}
 
         other ->
           # A host returning neither :ok nor {:error, _} has a bug. Fail closed and log it,
           # rather than crashing with a WithClauseError and a bare 500.
           Logger.error(fn ->
-            "beam_mcp: authorize/1 must return :ok or {:error, reason}, got: #{inspect(other)}"
+            "beam_mcp: authorize/1 must return :ok or {:error, reason}, got: #{BeamMCP.Fault.shape(other)}"
           end)
 
           {:refused, conn, 403, error(nil, -32_600, "Forbidden")}
@@ -815,7 +907,7 @@ if Code.ensure_loaded?(Plug) do
 
           {:error, reason} ->
             {:refused, conn, 400,
-             error(nil, -32_700, "Could not read request body: #{inspect(reason)}")}
+             error(nil, -32_700, "Could not read request body: #{read_error(reason)}")}
         end
       end
     end
@@ -1000,6 +1092,13 @@ if Code.ensure_loaded?(Plug) do
     # read in full by now (it is under the size cap), so this refusal keeps the connection.
     defp decode(conn, body) do
       case BeamMCP.JSON.decode(body) do
+        # An id is a string or an integer (the rule and its reasons are on the core's first
+        # clause for a message). Refused here, ahead of the header checks, because each of
+        # those answers with the message's id, and what is not an id is not handed back.
+        {:ok, %{"id" => id}} when not (is_binary(id) or is_integer(id)) ->
+          {:refused, conn, 400,
+           error(nil, -32_600, "Invalid Request: id must be a string or an integer")}
+
         {:ok, %{} = message} ->
           {:ok, conn, message}
 
@@ -1273,7 +1372,7 @@ if Code.ensure_loaded?(Plug) do
     defp check_param_headers(conn, message, id, opts) do
       case mirrored_params(message, opts) do
         {__MODULE__, :host_fault, kind, reason, stacktrace} ->
-          Logger.error(Exception.format(kind, reason, stacktrace))
+          Logger.error(BeamMCP.Fault.line(kind, reason, stacktrace))
           {:mismatch, 500, error(id, -32_603, "Internal error")}
 
         # A schema the specification forbids is the HOST's bug, and answering the caller 400 for
@@ -1561,6 +1660,17 @@ if Code.ensure_loaded?(Plug) do
         :invalid ->
           {:mismatch, 400, error(id, -32_602, "Invalid params: params._meta must be an object")}
 
+        # The same for a version that is not a string. Until 1.0.2 a null one read as "the
+        # body names none", passed the comparison below and was answered 200 with -32022 and
+        # `"requested": null` by the core.
+        :invalid_version ->
+          {:mismatch, 400,
+           error(
+             id,
+             -32_602,
+             "Invalid params: params._meta #{@version_meta_key} must be a string"
+           )}
+
         body_version ->
           compare_versions(values, body_version, id)
       end
@@ -1578,7 +1688,9 @@ if Code.ensure_loaded?(Plug) do
     # must be refused rather than reached into.
     defp body_protocol_version(message) do
       case message["params"] do
-        %{"_meta" => %{} = meta} -> meta[@version_meta_key]
+        %{"_meta" => %{@version_meta_key => version}} when is_binary(version) -> version
+        %{"_meta" => %{@version_meta_key => _not_a_string}} -> :invalid_version
+        %{"_meta" => %{}} -> nil
         %{"_meta" => _other} -> :invalid
         _ -> nil
       end
@@ -1776,15 +1888,18 @@ if Code.ensure_loaded?(Plug) do
     # list in the top frame of a BIF or function_clause error, and this line shipped it into
     # the host's log (measured, by a review lane). The same rewrite the telemetry event gets.
     defp host_fault(conn, kind, reason, stacktrace, id) do
-      Logger.error(Exception.format(kind, reason, BeamMCP.Stacktrace.arities(stacktrace)))
+      Logger.error(BeamMCP.Fault.line(kind, reason, stacktrace))
       send_json(conn, 500, error(id, -32_603, "Internal error"))
     end
 
     # `{status, encoded body | nil}` for the request: computed, never sent, here.
-    defp answer(%{"method" => method} = message, _opts) when method in @removed_in_modern do
-      case message["id"] do
-        nil -> {202, nil}
-        id -> {404, BeamMCP.JSON.encode!(error(id, -32_601, "#{@method_not_found} #{method}"))}
+    defp answer(%{"method" => method} = message, _opts) when method in @not_methods_here do
+      case message do
+        %{"id" => id} ->
+          {404, BeamMCP.JSON.encode!(error(id, -32_601, "#{@method_not_found} #{method}"))}
+
+        _notification ->
+          {202, nil}
       end
     end
 
@@ -1794,6 +1909,19 @@ if Code.ensure_loaded?(Plug) do
       # Through `opts.server` and no literal: a call naming BeamMCP.Server here would serve the
       # default whatever the host passed, and a census over the transports refuses one.
       case opts.server.handle_message(opts.server.new(opts.server_opts), message) do
+        # A REQUEST IS ANSWERED. A message with an id and a method is one, and 202 with no
+        # body is the answer to a notification. The core answers every request; a module
+        # passed as `:server` that returns none for one has a fault, and its caller is told
+        # so with the id rather than left waiting on an answer that is not coming. (A
+        # message with an id and no method is refused for its headers before this.)
+        {_state, nil} when is_map_key(message, "id") and is_map_key(message, "method") ->
+          Logger.error(fn ->
+            "beam_mcp: #{inspect(opts.server)}.handle_message/2 returned no response to a " <>
+              "request; it is answered -32603"
+          end)
+
+          {500, BeamMCP.JSON.encode!(error(message["id"], -32_603, "Internal error"))}
+
         {_state, nil} ->
           {202, nil}
 

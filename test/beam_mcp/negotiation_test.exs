@@ -162,6 +162,111 @@ defmodule BeamMCP.NegotiationTest do
     end
   end
 
+  describe "supported_versions narrowed to 2026-07-28: the legacy revision is not served any way" do
+    # Until 1.0.2 the narrowing reached only a request that named a revision in
+    # `params._meta`. A request with no `_meta` was served under 2025-11-25 all the same, and
+    # `ping` was answered, on a server that advertised 2026-07-28 alone.
+    defp modern_only do
+      parent = self()
+
+      Server.new(
+        catalog: Catalog,
+        dispatch: fn _n, a, _o ->
+          send(parent, :dispatched)
+          {:ok, a}
+        end,
+        supported_versions: [@modern]
+      )
+    end
+
+    test "a request with no _meta is refused for the _meta it lacks, and nothing runs" do
+      for {method, params} <- [
+            {"tools/list", nil},
+            {"tools/call", %{"name" => "get_latest_alerts", "arguments" => %{}}},
+            {"resources/list", %{}},
+            {"resources/read", %{"uri" => "x://y"}},
+            {"prompts/list", nil},
+            {"ping", nil},
+            {"no/such/method", nil}
+          ] do
+        message = %{"jsonrpc" => "2.0", "id" => 3, "method" => method}
+        message = if params, do: Map.put(message, "params", params), else: message
+
+        {state, r} = Server.handle_message(modern_only(), message)
+
+        assert r["id"] == 3
+        assert r["error"]["code"] == -32_602, "#{method}: #{inspect(r)}"
+        assert r["error"]["message"] =~ "params._meta"
+        assert r["error"]["message"] =~ "io.modelcontextprotocol/protocolVersion"
+        refute state.initialized?
+        refute_received :dispatched
+      end
+    end
+
+    test "initialize is refused naming the versions served, whatever version it asks for" do
+      for params <- [
+            %{"protocolVersion" => @legacy},
+            %{"protocolVersion" => @modern},
+            %{},
+            nil
+          ] do
+        message = %{"jsonrpc" => "2.0", "id" => 1, "method" => "initialize"}
+        message = if params, do: Map.put(message, "params", params), else: message
+
+        {state, r} = Server.handle_message(modern_only(), message)
+
+        assert r["error"]["code"] == -32_022, inspect(r)
+        assert r["error"]["data"]["supported"] == [@modern]
+        assert is_binary(r["error"]["data"]["requested"])
+        # `requested` may be the one version served: the message says which is not.
+        assert r["error"]["message"] =~ "initialize is the handshake of #{@legacy}"
+        refute state.initialized?
+      end
+    end
+
+    test "what is not the legacy revision's is still served: modern requests, the probe, the loop's end" do
+      {_, r} = Server.handle_message(modern_only(), modern("tools/list"))
+      assert r["result"]["resultType"] == "complete"
+
+      {_, r} =
+        Server.handle_message(modern_only(), %{
+          "jsonrpc" => "2.0",
+          "id" => 1,
+          "method" => "server/discover"
+        })
+
+      assert r["result"]["supportedVersions"] == [@modern]
+
+      {state, r} =
+        Server.handle_message(modern_only(), %{
+          "jsonrpc" => "2.0",
+          "id" => 1,
+          "method" => "shutdown"
+        })
+
+      assert r["result"] == %{}
+      assert Server.shutdown?(state)
+
+      {state, nil} =
+        Server.handle_message(modern_only(), %{"jsonrpc" => "2.0", "method" => "exit"})
+
+      assert Server.shutdown?(state)
+    end
+
+    test "a state built by hand, without the field this rule reads, is served as before" do
+      state = Map.delete(state(), :legacy?)
+      {_, r} = Server.handle_message(state, %{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"})
+      assert r["result"] == %{}
+    end
+
+    test "the control: with both revisions advertised, a request with no _meta is served" do
+      {_, r} =
+        Server.handle_message(state(), %{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"})
+
+      assert r["result"] == %{}
+    end
+  end
+
   describe "where _meta lives: params._meta, the schema's one position" do
     # JSONRPCRequest has no _meta; RequestParams requires one with protocolVersion and
     # clientCapabilities (2026-07-28). The package read the message's top level until 0.5.0

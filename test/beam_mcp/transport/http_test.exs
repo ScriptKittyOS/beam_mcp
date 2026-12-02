@@ -2125,10 +2125,16 @@ defmodule BeamMCP.Transport.HTTPTest do
 
     test "a body integer beyond the float range is refused, not crashed into a 500" do
       # `body * 1.0` raises ArithmeticError above ~1.8e308, which JSON expresses in 310
-      # characters. Reached here through `_meta` protocolVersion, which `check_protocol_version`
-      # compares before any catalog lookup -- so it needs no tool and no valid name, and the
-      # module's own docs describe this path as possibly unauthenticated.
+      # characters. Reached through a mirrored integer parameter. (Until 1.0.2 it was also
+      # reached through `_meta` protocolVersion, compared before any catalog lookup; a version
+      # that is not a string is now refused before it is compared with anything, below.)
       huge = String.to_integer(String.duplicate("9", 400))
+
+      conn =
+        post(call_body(%{"max_rows" => huge}), call_headers([{"mcp-param-maxrows", "1"}]))
+
+      assert conn.status == 400
+      assert body!(conn)["error"]["code"] == -32_020
 
       body = %{
         "jsonrpc" => "2.0",
@@ -2140,7 +2146,7 @@ defmodule BeamMCP.Transport.HTTPTest do
       conn = post(body, [{@hdr, "1"}, {"mcp-method", "tools/list"}])
 
       assert conn.status == 400
-      assert body!(conn)["error"]["code"] == -32_020
+      assert body!(conn)["error"]["code"] == -32_602
     end
 
     test "a header naming a different integer above 2^53 is refused" do
@@ -2495,6 +2501,283 @@ defmodule BeamMCP.Transport.HTTPTest do
                call_headers([{"mcp-param-region", "eu-west1"}])
              ).status ==
                200
+    end
+  end
+
+  describe "Content-Type and Content-Encoding are read, before the body" do
+    # Until 1.0.2 neither header was read: a `tools/call` sent as `text/plain`, or marked
+    # `content-encoding: gzip` over plain JSON, was answered 200 and the tool ran. A hop in
+    # front that inspects the bodies it is told are JSON inspected none of those. The body is
+    # read as UTF-8 JSON and as nothing else, so a request that says it is something else is
+    # refused with 415 before the body is read.
+
+    # Headers as given, repeats included: `put_req_header/3` would keep one value a name.
+    defp typed_post(headers, o \\ nil, body \\ nil) do
+      message = msg("tools/call", %{"params" => %{"name" => "echo", "arguments" => %{}}})
+      conn = conn(:post, "/mcp", body || Jason.encode!(message))
+      conn = %{conn | req_headers: std_headers(message) ++ headers}
+      HTTP.call(conn, o || watched())
+    end
+
+    defp watched(extra \\ []) do
+      parent = self()
+
+      opts(
+        [
+          dispatch: fn _n, a, _o ->
+            send(parent, :dispatched)
+            {:ok, a}
+          end,
+          authorize: fn _conn ->
+            send(parent, :asked)
+            :ok
+          end
+        ] ++ extra
+      )
+    end
+
+    test "a Content-Type that is not application/json is 415, and nothing after it happens" do
+      for value <- [
+            "text/plain",
+            "text/plain; charset=utf-8",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data; boundary=x",
+            "application/octet-stream",
+            "application/json-rpc",
+            "application/jsonx",
+            "application/vnd.api+json",
+            "xapplication/json",
+            "application/json; charset=utf-16",
+            "application/json; charset=iso-8859-1",
+            "application/json; charset=utf-8; charset=utf-16",
+            "application/json; charset=utf-16; charset=utf-8",
+            "application/json; version=2",
+            "application/json;",
+            "application/json, text/plain",
+            "application/json text/plain",
+            "*/*",
+            ""
+          ] do
+        conn = typed_post([{"content-type", value}])
+
+        assert conn.status == 415, "#{inspect(value)} was answered #{conn.status}"
+        assert %{"id" => nil, "error" => %{"code" => -32_600, "message" => text}} = body!(conn)
+        assert text =~ "Content-Type"
+        assert get_resp_header(conn, "accept") == ["application/json"]
+        assert get_resp_header(conn, "connection") == ["close"]
+        refute_received :dispatched
+        refute_received :asked
+      end
+    end
+
+    test "application/json is served, in the spellings that mean it and only it" do
+      for value <- [
+            "application/json",
+            "Application/JSON",
+            "application/json; charset=utf-8",
+            "application/json;charset=UTF-8",
+            "application/json ; charset=\"utf-8\"",
+            " application/json\t"
+          ] do
+        conn = typed_post([{"content-type", value}])
+        assert conn.status == 200, "#{inspect(value)} was answered #{conn.status}"
+        assert_received :dispatched
+      end
+    end
+
+    test "a request with no Content-Type is served: the specification does not require one" do
+      conn = typed_post([])
+      assert get_req_header(conn, "content-type") == []
+      assert conn.status == 200
+      assert_received :dispatched
+    end
+
+    test "two Content-Type lines are 415, whatever each says" do
+      json = {"content-type", "application/json"}
+
+      for lines <- [[json, json], [json, {"content-type", "text/plain"}]] do
+        conn = typed_post(lines)
+        assert conn.status == 415
+        refute_received :dispatched
+      end
+    end
+
+    test "a Content-Type that is not UTF-8 is 415, and is not written into the answer" do
+      conn = typed_post([{"content-type", <<"application/json; x=", 0xFF, 0xFE>>}])
+      assert conn.status == 415
+      assert String.valid?(conn.resp_body)
+      assert body!(conn)["error"]["code"] == -32_600
+    end
+
+    test "the refusal says nothing of what the header held" do
+      conn = typed_post([{"content-type", "text/x-secret-canary"}])
+      assert conn.status == 415
+      refute conn.resp_body =~ "canary"
+    end
+
+    test "a Content-Encoding is 415, over a plain body and over a body it describes" do
+      json = {"content-type", "application/json"}
+      plain = nil
+      message = msg("tools/call", %{"params" => %{"name" => "echo", "arguments" => %{}}})
+      gzipped = :zlib.gzip(Jason.encode!(message))
+
+      for value <- [
+            "gzip",
+            "GZIP",
+            "br",
+            "deflate",
+            "zstd",
+            "identity, gzip",
+            "gzip, identity",
+            "x",
+            ""
+          ],
+          body <- [plain, gzipped] do
+        conn = typed_post([json, {"content-encoding", value}], nil, body)
+
+        assert conn.status == 415, "#{inspect(value)} was answered #{conn.status}"
+        assert %{"id" => nil, "error" => %{"code" => -32_600, "message" => text}} = body!(conn)
+        assert text =~ "Content-Encoding"
+        assert get_resp_header(conn, "accept-encoding") == ["identity"]
+        assert get_resp_header(conn, "connection") == ["close"]
+        refute_received :dispatched
+        refute_received :asked
+      end
+
+      # Two lines, one of them a coding.
+      conn = typed_post([json, {"content-encoding", "identity"}, {"content-encoding", "gzip"}])
+      assert conn.status == 415
+      refute_received :dispatched
+    end
+
+    test "identity is no coding, and is served" do
+      json = {"content-type", "application/json"}
+
+      for lines <- [
+            [{"content-encoding", "identity"}],
+            [{"content-encoding", "Identity"}],
+            [{"content-encoding", " identity "}],
+            [{"content-encoding", "identity"}, {"content-encoding", "identity"}]
+          ] do
+        conn = typed_post([json | lines])
+        assert conn.status == 200, "#{inspect(lines)} was answered #{conn.status}"
+        assert_received :dispatched
+      end
+    end
+
+    test "the order: a wrong method is 405 and a chunked body 411 before the type is looked at" do
+      conn =
+        HTTP.call(conn(:put, "/mcp", "x") |> put_req_header("content-type", "text/plain"), opts())
+
+      assert conn.status == 405
+
+      conn = typed_post([{"content-type", "text/plain"}, {"transfer-encoding", "chunked"}])
+      assert conn.status == 411
+    end
+  end
+
+  describe "the methods of a session are not methods here" do
+    # `shutdown` and `exit` end a stdio loop. Over HTTP there is no loop and no session: the
+    # core's state lives for one request. Until 1.0.2 `shutdown` was answered 200 with a
+    # modern result all the same, and `exit` carrying an id was answered 202 with no body.
+
+    defmodule Watch do
+      # A server module that reports every message it is handed, then lets the core answer.
+      def new(opts), do: BeamMCP.Server.new(opts)
+
+      def handle_message(state, message) do
+        send(:persistent_term.get({__MODULE__, :test}), {:handed, message["method"]})
+        BeamMCP.Server.handle_message(state, message)
+      end
+    end
+
+    setup do
+      :persistent_term.put({Watch, :test}, self())
+      :ok
+    end
+
+    test "shutdown and exit with an id are method-not-found, with a body" do
+      for method <- ["shutdown", "exit"] do
+        conn = post(msg(method), nil, opts(server: Watch))
+
+        assert conn.status == 404, "#{method} was answered #{conn.status}"
+        assert %{"id" => 1, "error" => %{"code" => -32_601}} = body!(conn)
+        refute conn.resp_body =~ "resultType"
+        refute_received {:handed, _}
+      end
+    end
+
+    test "exit as a notification is accepted and discarded, never handed to the server" do
+      for headers <- [[{@hdr, @modern}], [{@hdr, @modern}, {"mcp-method", "exit"}]] do
+        conn = post(%{"jsonrpc" => "2.0", "method" => "exit"}, headers, opts(server: Watch))
+        assert conn.status == 202
+        assert conn.resp_body == ""
+        refute_received {:handed, _}
+      end
+    end
+
+    # The rule that holds the list: a method whose clause in the core changes the state it
+    # is handed has nothing to change here. Read from the core's source, so a clause added
+    # later is held to it.
+    defp state_changing_methods do
+      {:ok, ast} = "lib/beam_mcp/server.ex" |> File.read!() |> Code.string_to_quoted()
+
+      {_ast, methods} =
+        Macro.prewalk(ast, [], fn
+          {:def, _, [head, [do: body]]} = node, acc ->
+            if changes_state?(body), do: {node, method_of(head) ++ acc}, else: {node, acc}
+
+          node, acc ->
+            {node, acc}
+        end)
+
+      Enum.uniq(methods)
+    end
+
+    defp changes_state?(body) do
+      {_body, found} =
+        Macro.prewalk(body, false, fn
+          {:%{}, _, [{:|, _, [{:state, _, _} | _]}]} = node, _ -> {node, true}
+          node, found -> {node, found}
+        end)
+
+      found
+    end
+
+    defp method_of(head) do
+      {_head, found} =
+        Macro.prewalk(head, [], fn
+          {"method", method} = node, acc when is_binary(method) -> {node, [method | acc]}
+          node, acc -> {node, acc}
+        end)
+
+      found
+    end
+
+    test "every method whose clause in the core changes the state is refused before the server" do
+      methods = state_changing_methods()
+
+      # The census sees the four it is known to hold; an empty or short reading is a broken
+      # census, not a clean one.
+      assert Enum.sort(methods) ==
+               ["exit", "initialize", "notifications/initialized", "shutdown"]
+
+      for method <- methods do
+        conn = post(msg(method), nil, opts(server: Watch))
+        assert conn.status == 404, "#{method} was answered #{conn.status}"
+        assert body!(conn)["error"]["code"] == -32_601
+
+        notification = %{"jsonrpc" => "2.0", "method" => method}
+        conn = post(notification, [{@hdr, @modern}], opts(server: Watch))
+        assert conn.status == 202
+        refute_received {:handed, _}
+      end
+    end
+
+    test "the control: a method that is served is handed to the server" do
+      conn = post(msg("tools/list"), nil, opts(server: Watch))
+      assert conn.status == 200
+      assert_received {:handed, "tools/list"}
     end
   end
 end
