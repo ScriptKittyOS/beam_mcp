@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-03
+
 ### Fixed
 
 - **A refusal could still be over a hundred times the size of the request** (since `0.10.1`;
@@ -739,7 +741,18 @@ reader run from the repository. `docs/provenance.md`, which gives the reader's c
   now copies this tree's `.tool-versions` into the project first (measured with asdf,
   before and after). And `tools/flake_hunt.sh`, run with no directory named, kept its
   logs under one fixed name in the shared temporary directory, where links another
-  account had left were written through: it makes a directory of its own now. The
+  account had left were written through: it makes a directory of its own now, and removes
+  it again when every run was green. Ten of the repository's scripts went on when they
+  could not make their scratch directory, and two of them then worked in the checkout they
+  were started from: the commit-hook probe and the signoff probe made commits there,
+  replaced the hooks and the gate in the working tree, and turned commit signing off in its
+  configuration (measured in a scratch clone, with `TMPDIR` naming a directory that does
+  not exist). Each now stops first; the gate's baseline step fails instead. Eight scripts
+  that change to the checkout's top directory now stop when they are not in one (`cd ""`
+  succeeds and stays put), and the two probes that make repositories of their own clear the
+  variables git reads first (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest):
+  with `GIT_DIR` set, as a hook or a rebase sets it, the commit-hook probe made its 31
+  commits in that repository (measured). The
   page names that release as `w`,
   and a test holds `w` at this package's version or later, so a key deleted from
   `release-keys/` stops being read by the page of the next release. The suite runs the

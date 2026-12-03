@@ -3,10 +3,10 @@ SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# HANDOFF: beam_mcp, release 1.0.1 prepared (a security patch); publish and tag are the owner's
+# HANDOFF: beam_mcp, release 1.0.2 prepared (a security patch); publish and tag are the owner's
 
 Tag and publish are owner steps: never `mix hex.publish`, never push a tag, never bump the
-version in `mix.exs`. For 1.0.1 the version bump is this release commit, reviewed like any
+version in `mix.exs`. For 1.0.2 the version bump is this release commit, reviewed like any
 other change; publishing and tagging remain the owner's, in the order the runbook below gives.
 
 The slice records (plans, findings, lane reports, signoffs, archived gate runs) live in the
@@ -15,6 +15,14 @@ happened.
 
 ## State
 
+- **`1.0.2` is a security patch**, from a security pass over the candidate: independent review
+  lanes against `docs/security-review.md`'s checklist, then round after round of lanes on the
+  fixes of the round before, until a round found those fixes to hold. Every finding was
+  reproduced, then fixed with a test that fails without the fix, or stated in the pages a host
+  reads. Several fixes refuse input `1.0.1` served; `UPGRADING.md` lists each, with what to
+  do. No public entry moved (`release_markers!("1.0.2")` wrote nothing). The wire's version
+  lines are re-taken and the two hashes re-pinned. The tag's `sign` job waits for a reviewer's
+  approval. `beam_mcp_signer` `1.0.2` follows, locked to this release.
 - **`1.0.1` is a security patch**, from a pass of four independent review lanes over `1.0.0`
   against `docs/security-review.md`'s checklist. Refusal size is bounded (it was a memory
   exhaustion), stdio is byte-exact on a real pipe (on OTP 27 by reading characters), the HTTP/2
@@ -235,7 +243,7 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 - The `2025-11-25` revision is served on stdio only; over HTTP the conformance row for it is
   0 / 30 by design, and the README says so beside the number.
 
-## The release steps, the runbook (followed for 0.6.0 to 1.0.0; the same for 1.0.1)
+## The release steps, the runbook (followed for 0.6.0 to 1.0.1; the same for 1.0.2)
 
 0. **A security pass before every release, no exception.** Independent review lanes over
    `docs/security-review.md`'s checklist for both packages, the dependency audit (`tools/audit.sh`
@@ -245,7 +253,7 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
    exhaustion and a stdio defect; 1.0.1 carried the fixes.
 1. The release PR merged to `main` by rebase (the ruleset requires two green checks); `main`
    is then the release commit.
-2. The gate on that commit, sixteen `pass`, output recorded by command and exit code (the
+2. The gate on that commit, every step `pass`, output recorded by command and exit code (the
    release PR's own gate run is that record).
 3. Tag the release commit **as it sits on `main` after the rebase-merge** (a new SHA; the
    bytes are a function of the tree, measured) locally, signed (`git tag -s vX.Y.Z`); then
@@ -264,3 +272,9 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
    re-tagged. From 2026-11-30 the `sign` job **waits for approval** by a required reviewer (the
    owner, or the named second maintainer): approve it under the run's "Review deployments". Only the admin can
    push a `v*` tag (the "release tags (v*)" ruleset).
+5. **Revoking a release key is a patch release of both packages, the same day.** Deleting a
+   key from `release-keys/` reaches a reader of the verification page only through the page
+   of a release made after the deletion: each page's signature block reads the keys of the
+   release it names (`docs/provenance.md`, the release signature). So the commit that deletes
+   the key is followed the same day by a patch release of `beam_mcp` and of `beam_mcp_signer`,
+   whose pages name the new release, and the advisory for the key names the deleting commit.
