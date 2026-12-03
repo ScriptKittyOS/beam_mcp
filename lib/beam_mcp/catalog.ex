@@ -444,8 +444,7 @@ defmodule BeamMCP.Catalog do
     if step(tokens, states, 0, :none, :plain) == states do
       {pattern, skips} = waited_for(tokens, states, skips)
 
-      case pattern && :binary.match(rest, pattern) do
-        nil -> matched?(tokens, states, 0)
+      case next_waited(rest, pattern) do
         :nomatch -> matched?(tokens, states, 0)
         {0, _} -> walk(rest, tokens, states, 0, skips)
         {at, _} -> walk(binary_part(rest, at, byte_size(rest) - at), tokens, states, 0, skips)
@@ -454,6 +453,12 @@ defmodule BeamMCP.Catalog do
       walk(rest, tokens, states, 0, skips)
     end
   end
+
+  # No byte is waited for (nil) reads as no match. Told apart by the clause, not by `&&`:
+  # Elixir 1.17 compiles `pattern && ...` to a guard comparing the compiled pattern, which
+  # is opaque, with `false`, and Dialyzer refuses that (the OTP 27 floor leg).
+  defp next_waited(_rest, nil), do: :nomatch
+  defp next_waited(rest, pattern), do: :binary.match(rest, pattern)
 
   defp waited_for(tokens, states, skips) do
     case skips do
