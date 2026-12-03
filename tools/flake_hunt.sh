@@ -14,14 +14,20 @@
 #
 #     tools/flake_hunt.sh <runs> [<out-dir>]
 # env: FLAKE_HUNT_SEED_BASE (default: the clock); run i uses seed base + i.
-# exit 0: every run green; 1: a run red, or a run that printed no summary; 2: usage.
+# exit 0: every run green; 1: a run red, or a run that printed no summary; 2: usage, or the
+# log directory could not be made (nothing has run).
 set -uo pipefail
 runs=${1:-}
 case $runs in '' | *[!0-9]* | 0) echo "usage: tools/flake_hunt.sh <runs> [<out-dir>] (runs: a positive integer, got '$runs')" >&2; exit 2 ;; esac
 # With no out-dir the logs go to a directory made here, under a name nobody can know
 # beforehand. It was one fixed name in the shared temporary directory, made with `mkdir -p`:
 # an account that had made it first, with links under the next log names, had each run's
-# output written over the file a link pointed at (a review; run so).
+# output written over the file a link pointed at (a review; run so). The directory is removed
+# again when every run was green, since it then holds nothing. Two things this does not cover:
+# an <out-dir> you name is used as it stands, so name one of your own, not one under a
+# directory other accounts can write to; and a TMPDIR other accounts can write to WITHOUT the
+# sticky bit (the system's /tmp has it) lets them move this directory away mid-hunt and put
+# their own in its place.
 if [ -n "${2:-}" ]; then
   out=$2; mkdir -p "$out" || exit 2
 else
@@ -47,5 +53,7 @@ for i in $(seq 1 "$runs"); do
     rm -f "$log"
   fi
 done
+# A directory made here that holds no log is removed; rmdir leaves one that holds anything.
+[ -n "${2:-}" ] || rmdir "$out" 2>/dev/null
 echo "hunt: $runs run(s), $failed failed; ERL_FLAGS='${ERL_FLAGS:-}'"
 [ "$failed" -eq 0 ]

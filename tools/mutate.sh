@@ -59,7 +59,8 @@
 # reported as applied but never applied" is the family of defect this guards. The suite is never
 # run over an unmutated file and called a score.
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 
 TARGET="${TARGET:-lib/beam_mcp/transport/http.ex}"
 PASSES="${PASSES:-2}"

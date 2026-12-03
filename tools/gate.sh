@@ -6,7 +6,8 @@
 # cannot measure something says so rather than passing. There are no ratchet baselines here:
 # this tree starts clean and stays at zero, so a non-zero count is a failure, not a baseline.
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 
 fail=0
 note() { printf '  %-26s %s\n' "$1" "$2"; }
@@ -480,17 +481,22 @@ fi
 # so both edits passed it green; tools/baseline_diff.sh is the pure check, tools/probe_baseline_diff.sh
 # its probe). Where origin/main does not resolve the line says so and is not evidence.
 if git cat-file -e origin/main:docs/public-api.txt 2>/dev/null; then
-  bl_dir=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-gate-baseline.XXXXXX")
-  git show origin/main:docs/public-api.txt > "$bl_dir/base.txt"
-  git show origin/main:CHANGELOG.md > "$bl_dir/changelog.md"
-  if bl_out=$(bash tools/baseline_diff.sh "$bl_dir/base.txt" docs/public-api.txt "$bl_dir/changelog.md" 2>&1); then
-    note "baseline" "$bl_out"
-  else
-    note "baseline" "FAIL (docs/public-api.txt against origin/main)"
-    printf '%s\n' "$bl_out" | sed 's/^/      /'
+  # A step that cannot make its directory fails; it does not write to / and diff that.
+  if ! bl_dir=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-gate-baseline.XXXXXX"); then
+    note "baseline" "FAIL (no scratch directory could be made under ${TMPDIR:-/tmp})"
     fail=1
+  else
+    git show origin/main:docs/public-api.txt > "$bl_dir/base.txt"
+    git show origin/main:CHANGELOG.md > "$bl_dir/changelog.md"
+    if bl_out=$(bash tools/baseline_diff.sh "$bl_dir/base.txt" docs/public-api.txt "$bl_dir/changelog.md" 2>&1); then
+      note "baseline" "$bl_out"
+    else
+      note "baseline" "FAIL (docs/public-api.txt against origin/main)"
+      printf '%s\n' "$bl_out" | sed 's/^/      /'
+      fail=1
+    fi
+    rm -rf "$bl_dir"
   fi
-  rm -rf "$bl_dir"
 else
   note "baseline" "pass (origin/main does not resolve here; the baseline was not diffed -- this line is not evidence)"
 fi

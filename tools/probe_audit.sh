@@ -19,7 +19,7 @@
 #     tools/probe_audit.sh
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-audit.XXXXXX"); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-audit.XXXXXX") || { echo "PROBE NOT MEASURED: no scratch directory could be made" >&2; exit 2; }; trap 'rm -rf "$work"' EXIT
 cat > "$work/mix.exs" <<'MIX'
 defmodule ProbeAudit.MixProject do
   use Mix.Project

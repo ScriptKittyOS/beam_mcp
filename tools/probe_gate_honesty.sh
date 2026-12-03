@@ -19,7 +19,8 @@
 #
 #     ./tools/probe_gate_honesty.sh > slices/004-gate-honesty/logs/probe-gate-honesty.txt 2>&1
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 
 # Untracked files elsewhere are irrelevant: the REUSE population is `git ls-files`, which does
 # not see them. Modified or staged TRACKED files are not, because the plants and their reversal
@@ -31,7 +32,7 @@ if [ -n "$dirty" ]; then
   exit 2
 fi
 
-W=$(mktemp -d)
+W=$(mktemp -d) || { echo "PROBE NOT MEASURED: no scratch directory could be made" >&2; exit 2; }
 PLANTED=""     # paths created by this script
 MOVED=""       # "from>to" tracked renames made by this script
 

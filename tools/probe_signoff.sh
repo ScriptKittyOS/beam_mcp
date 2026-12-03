@@ -19,6 +19,10 @@
 #
 #     ./tools/probe_signoff.sh > slices/004-gate-honesty/logs/probe-signoff.txt 2>&1
 set -uo pipefail
+# Repositories of its own: an inherited GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE (a hook's, a
+# rebase's) would send every git command below to that repository instead (measured: commits
+# and config in the repository GIT_DIR named). git lists the variables that do this.
+unset $(git rev-parse --local-env-vars)
 
 SIGNOFF="$(cd "$(dirname "$0")" && pwd)/signoff.sh"
 [ -x "$SIGNOFF" ] || { echo "no executable $SIGNOFF"; exit 2; }
@@ -26,9 +30,11 @@ SLICE="slices/test-slice"
 PASSES=0; FAILS=0
 
 newrepo() { # newrepo -> prints the path of a fresh repo with one commit
-  local d; d=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-signoff.XXXXXXXX")
+  # A repository of its own, or none: with no directory, `cd ""` would stay in the checkout
+  # this runs from, and the commit below would be made there (measured).
+  local d; d=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-signoff.XXXXXXXX") || return 1
   (
-    cd "$d" || exit 1
+    cd "${d:?}" || exit 1
     git init -q -b main .
     git config user.email probe@example.invalid
     git config user.name  Probe
@@ -107,7 +113,7 @@ echo
 
 # ---------------------------------------------------------------------------
 echo "--- S2: S1, then a real commit changing a tracked file. verify must refuse, both STALE ---"
-D=$(newrepo); (
+D=$(newrepo) || exit 2; (
   cd "$D" || exit 1
   "$SIGNOFF" record "$SLICE" 1 r1 approve >/dev/null
   "$SIGNOFF" record "$SLICE" 1 r2 approve >/dev/null
@@ -128,7 +134,7 @@ echo
 # ---------------------------------------------------------------------------
 echo "--- S4: no records at all. verify must refuse ---"
 echo "     If this passes, the tool is the defect it was written against."
-D=$(newrepo); (
+D=$(newrepo) || exit 2; (
   cd "$D" || exit 1
   mkdir -p "$SLICE/signoff"
   "$SIGNOFF" verify "$SLICE" 2>&1 | sed 's/^/    /'
@@ -138,7 +144,7 @@ rm -rf "$D"; echo
 
 # ---------------------------------------------------------------------------
 echo "--- S5: one approve, one changes-required. verify must refuse ---"
-D=$(newrepo); (
+D=$(newrepo) || exit 2; (
   cd "$D" || exit 1
   "$SIGNOFF" record "$SLICE" 1 r1 approve >/dev/null
   "$SIGNOFF" record "$SLICE" 1 r2 changes-required "the finding" >/dev/null
@@ -151,7 +157,7 @@ rm -rf "$D"; echo
 # ---------------------------------------------------------------------------
 echo "--- S6: a stray notes.txt under slices/*/signoff/. verify must refuse ---"
 echo "     Excluded from the reviewed tree must not become a place to put things."
-D=$(newrepo); (
+D=$(newrepo) || exit 2; (
   cd "$D" || exit 1
   "$SIGNOFF" record "$SLICE" 1 r1 approve >/dev/null
   "$SIGNOFF" record "$SLICE" 1 r2 approve >/dev/null
@@ -164,7 +170,7 @@ rm -rf "$D"; echo
 
 # ---------------------------------------------------------------------------
 echo "--- S7: a record with its 'tree:' line deleted. verify must REFUSE, not skip ---"
-D=$(newrepo); (
+D=$(newrepo) || exit 2; (
   cd "$D" || exit 1
   "$SIGNOFF" record "$SLICE" 1 r1 approve >/dev/null
   "$SIGNOFF" record "$SLICE" 1 r2 approve >/dev/null
@@ -183,7 +189,7 @@ echo "     \`find -type f\` did not match: seen by neither the file loop nor the
 echo "     check, so verify exited 0 over it. The link points at a file ALREADY tracked, so"
 echo "     the reviewed tree does not move and STALE cannot be what refuses -- the whitelist"
 echo "     has to be what refuses, or nothing does."
-D=$(newrepo); (
+D=$(newrepo) || exit 2; (
   cd "$D" || exit 1
   "$SIGNOFF" record "$SLICE" 1 r1 approve >/dev/null
   "$SIGNOFF" record "$SLICE" 1 r2 approve >/dev/null

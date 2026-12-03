@@ -19,6 +19,10 @@
 #
 #     ./tools/probe_install_hooks.sh
 set -uo pipefail
+# Repositories of its own: an inherited GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE (a hook's, a
+# rebase's) would send every git command below to that repository instead (measured: commits
+# and config in the repository GIT_DIR named). git lists the variables that do this.
+unset $(git rev-parse --local-env-vars)
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 INSTALL="$HERE/install-hooks.sh"
@@ -30,9 +34,12 @@ check() { # check <description> <expected-exit> <actual-exit>
   if [ "$2" = "$3" ]; then ok "$1 (exit $3)"; else bad "$1 (expected exit $2, got $3)"; fi
 }
 
-D=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-hooks.XXXXXXXX")
+# A scratch repository of its own, or nothing: with no directory, `cd ""` would stay in the
+# checkout this runs from and every step below would write there (measured: commits, the
+# hooks and the gate replaced, signing turned off in its config).
+D=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-hooks.XXXXXXXX") || { echo "PROBE NOT MEASURED: no scratch directory could be made" >&2; exit 2; }
 trap 'rm -rf "$D"' EXIT
-cd "$D" || exit 1
+cd "${D:?}" || exit 2
 git init -q -b main .
 git config user.email probe@example.invalid
 git config user.name  Probe
