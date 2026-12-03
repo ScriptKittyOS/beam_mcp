@@ -182,12 +182,16 @@ form and the script reads the tree exactly as tagged.
 
 ```sh
 c=$(release_commit "$v") \
+  && d=$(sha256sum "beam_mcp-${v}.tar" | cut -d' ' -f1) \
   && gh attestation download "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp \
        --predicate-type https://cyclonedx.org/bom \
-  && head -1 sha256:*.jsonl > sbom.bundle.jsonl \
-  && gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp --bundle sbom.bundle.jsonl \
-       --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml \
-       --source-ref "refs/tags/v${v}" --source-digest "$c" --predicate-type https://cyclonedx.org/bom \
+  && rm -f sbom.bundle.jsonl \
+  && while IFS= read -r bundle; do printf '%s\n' "$bundle" > sbom.bundle.jsonl; \
+       gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp --bundle sbom.bundle.jsonl \
+         --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml \
+         --source-ref "refs/tags/v${v}" --source-digest "$c" --predicate-type https://cyclonedx.org/bom \
+         < /dev/null > /dev/null 2>&1 && break; rm -f sbom.bundle.jsonl; done < "sha256:${d}.jsonl" \
+  && [ -f sbom.bundle.jsonl ] \
   && jq -r '.dsseEnvelope.payload' sbom.bundle.jsonl | base64 -d | jq '.predicate' > "beam_mcp-${v}.cdx.json" \
   && echo "v${v}: the SBOM is in beam_mcp-${v}.cdx.json" || echo "v${v}: NOT VERIFIED, no SBOM to read"
 ```
@@ -195,10 +199,13 @@ c=$(release_commit "$v") \
 The block is one chain, and a step that fails ends it: the document is written out only
 from a bundle that verified, at the commit of a tag that passed. (A first cut ran the lines
 one after another, and wrote the document out whether or not the check before it had
-passed.) `gh attestation download` writes `sha256:<digest>.jsonl`: start in a directory that
-holds no other file of that kind. The download is every SBOM attestation stored for the
-digest, so the one that is read is verified by itself first (if the first line does not
-verify, take the next). Until 1.0.2 the
+passed.) `gh attestation download` writes `sha256:<digest>.jsonl`, every SBOM attestation
+stored for the digest, newest first, and a release can carry some made by manual runs of
+the workflow, which these checks do not accept (0.13.0 does). So each bundle is verified by
+itself, in turn, and the first that verifies is the one read; a bundle that does not verify
+is removed before the next is tried, so the file is there after the loop only if one
+passed. (A first cut of 1.0.2 read the
+first line alone, and answered NOT VERIFIED for 0.13.0, measured.) Until 1.0.2 the
 page verified that some attestation passed and then read all of them. The release workflow
 runs the download, the check of each bundle and the extraction on every tag and compares the
 result with the document it generated: the same steps, there as a loop over every bundle. The SBOM is not
