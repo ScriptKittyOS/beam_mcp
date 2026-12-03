@@ -92,7 +92,7 @@ defmodule BeamMCP.FaultTest do
       for message <- [
             String.duplicate("a", 100_000),
             String.duplicate("日", 30_000),
-            "a" <> String.duplicate("́", 50_000),
+            "a" <> String.duplicate("\u0301", 50_000),
             String.duplicate("\n", 50_000),
             :binary.copy(<<0xFF>>, 50_000)
           ] do
@@ -101,6 +101,38 @@ defmodule BeamMCP.FaultTest do
         assert one_line?(line)
         assert line =~ "cut"
       end
+    end
+
+    # A message is its author's words, and some authors quote what they were given: the
+    # standard library's date parser does. Such a message is written like any other, so a
+    # callback that hands it a client's text logs up to 256 bytes of that text, escaped, on
+    # the one line. The threat model says so; this holds the bound and the escapes.
+    test "a library message that quotes its argument is written as any message is: cut and escaped" do
+      text = "tok_SECRET\n\e[2J" <> String.duplicate("x", 5_000)
+
+      line =
+        try do
+          Date.from_iso8601!(text)
+        rescue
+          e -> Fault.line(:error, e, __STACKTRACE__)
+        end
+
+      assert line =~ "(ArgumentError)"
+      assert line =~ "tok_SECRET"
+      assert one_line?(line)
+      refute line =~ "\e"
+      assert line =~ "cut"
+      refute line =~ String.duplicate("x", 257)
+
+      # That parser writes its argument with `inspect/1`, so the escapes above were its own.
+      # One that pastes its argument in as given: the line break and the terminal escape are
+      # this module's to write.
+      pasted = Fault.line(:error, %ArgumentError{message: "not an atom: " <> text}, [])
+
+      assert pasted =~ ~S(tok_SECRET\n\x1B[2J)
+      assert one_line?(pasted)
+      refute pasted =~ "\e"
+      refute pasted =~ String.duplicate("x", 257)
     end
 
     test "an exception whose message is made from its fields is its type and their shape" do
@@ -121,6 +153,96 @@ defmodule BeamMCP.FaultTest do
       line = Fault.line(:error, {:badmatch, %{password: @secret}}, [])
       assert line =~ "(MatchError)"
       refute line =~ @secret
+    end
+
+    # Found by the review of the 1.0.2 candidate. Elixir turns `{:badarg, term}` into an
+    # ArgumentError whose message is `inspect(term)`, and a message is written (quoted, cut):
+    # the one Erlang error whose term's values reached the line. Every reason Elixir gives a
+    # name to is asked here, each carrying the secret, and each raised for real as well as
+    # handed over, since the two reach the formatter differently.
+    test "no Erlang error's term reaches the line, whichever error it is" do
+      conn = %{req_headers: [{"authorization", "Bearer " <> @secret}]}
+
+      reasons = [
+        {:badarg, conn},
+        {:badarg, [@secret]},
+        {:badmatch, conn},
+        {:case_clause, conn},
+        {:with_clause, conn},
+        {:cond_clause, conn},
+        {:try_clause, conn},
+        {:else_clause, conn},
+        {:badkey, conn},
+        {:badkey, :k, conn},
+        {:badkey, @secret, %{}},
+        {:badfun, conn},
+        {:badarity, {fn -> :ok end, [conn]}},
+        {:badmap, conn},
+        {:badbool, :and, conn},
+        {:badstruct, URI, conn},
+        {:badrecord, conn},
+        {:unknown_reason, conn}
+      ]
+
+      for reason <- reasons do
+        handed = Fault.line(:error, reason, [])
+
+        raised =
+          try do
+            :erlang.error(reason)
+          catch
+            kind, caught -> Fault.line(kind, caught, __STACKTRACE__)
+          end
+
+        # A `rescue` hands over what Elixir made of the reason, with the whole stacktrace
+        # to make it from: the HTTP transport's sites do, and the first fix did not see them.
+        rescued =
+          try do
+            :erlang.error(reason)
+          rescue
+            exception -> Fault.line(:error, exception, __STACKTRACE__)
+          end
+
+        for line <- [handed, raised, rescued] do
+          refute line =~ @secret, inspect(elem(reason, 0))
+          refute line =~ "authorization", inspect(elem(reason, 0))
+        end
+      end
+    end
+
+    # The other message Elixir writes a term into: arithmetic that fails is named with its
+    # operands when the top frame of the stacktrace still holds them (measured in evaluated
+    # code: `n * 1.0` past the float range was written with all 309 digits of `n`).
+    test "arithmetic that fails is named without its operands, however it is caught" do
+      operand = Process.get(:not_set_by_anyone, @secret)
+
+      rescued =
+        try do
+          :erlang.+(operand, 1)
+        rescue
+          exception -> Fault.line(:error, exception, __STACKTRACE__)
+        end
+
+      caught =
+        try do
+          operand + 1
+        catch
+          kind, reason -> Fault.line(kind, reason, __STACKTRACE__)
+        end
+
+      made = %ArithmeticError{
+        message: "bad argument in arithmetic expression: " <> inspect(@secret) <> " + 1"
+      }
+
+      for line <- [rescued, caught, Fault.line(:error, made, [])] do
+        assert line =~ "(ArithmeticError)"
+        assert line =~ "bad argument in arithmetic expression"
+        refute line =~ @secret
+      end
+
+      # A message a host wrote itself is still its message.
+      line = Fault.line(:error, %ArgumentError{message: "argument must be even"}, [])
+      assert line =~ ~S("argument must be even")
     end
 
     test "an exit keeps what it is and drops what it carried: a call's arguments are an arity" do
@@ -265,6 +387,22 @@ defmodule BeamMCP.FaultTest do
       assert line =~ "(RuntimeError)"
       assert line =~ ~S(x\n12:00:00.000 [error] forged line)
       refute log =~ "\n12:00:00.000 [error] forged line"
+    end
+
+    test "over HTTP an Erlang error's term and a failed sum's operands stay out of the line" do
+      for dispatch <- [
+            fn _n, _a, _o -> :erlang.error({:badarg, %{authorization: "Bearer " <> @secret}}) end,
+            fn _n, _a, _o -> :erlang.+(Process.get(:not_set_by_anyone, @secret), 1) end
+          ] do
+        log =
+          capture_log(fn ->
+            assert http(dispatch).status == 500
+          end)
+
+        assert [line] = fault_lines(log)
+        assert line =~ ~r/\((ArgumentError|ArithmeticError)\)/
+        refute log =~ @secret
+      end
     end
 
     test "over HTTP an exit out of authorize/1 does not write the call's arguments" do

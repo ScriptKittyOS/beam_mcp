@@ -12,6 +12,60 @@
 # not be skipped would be skipped by deleting it. A skipped gate is still run by CI.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
+# An install from before 1.0.2 pointed core.hooksPath at the tracked tools/hooks, where git
+# runs any hook a checked-out branch adds. Under it this file runs as the tracked one, would
+# compare itself with itself and say nothing: so it names the setting and stops.
+if [ "$(git config core.hooksPath || true)" = "tools/hooks" ]; then
+  echo "pre-commit: core.hooksPath is tools/hooks here (an install from before 1.0.2): git runs any hook a checked-out branch adds under it. Run ./tools/install-hooks.sh once, which moves this clone to copies in .git/hooks; nothing is committed until then (git commit --no-verify is git's own bypass)" >&2
+  exit 1
+fi
 cmp -s "$0" tools/hooks/pre-commit \
   || echo "pre-commit: tools/hooks/pre-commit differs from the installed hook; this run uses the installed one (tools/install-hooks.sh --status)" >&2
+# Concluding a merge, a squash merge, a cherry-pick or a revert: the working tree holds what
+# the other commit brought, tools/gate.sh and everything it runs included, and git runs this
+# hook when the result is committed. Until 1.0.2 that ran the other branch's gate before
+# anyone had read it. Nothing of the tree is run here; CI gates the result, and the next
+# ordinary commit is gated as ever.
+# These four are the ones git marks in its own directory while this hook runs (measured,
+# git 2.43.0). It marks nothing after `git cherry-pick -n`, `git apply` or
+# `git checkout <branch> -- <path>`: a commit made then is an ordinary commit to git and to
+# this hook, and the gate now in the tree runs. CONTRIBUTING.md says so. (A rebase and
+# `git am` do not run this hook at all.)
+# THE MARK IS THE FILE, where the repository keeps its refs as files, and nothing else is
+# asked there. A cut of 1.0.2 also asked git for the name by its ordinary rules, and those
+# find refs/tags/NAME, refs/heads/NAME and refs/NAME: a tag of a mark's name, which a fetch
+# can bring, read as the mark and no commit was gated until it was deleted (a review of the
+# candidate; measured, all twelve).
+# A repository made with `--ref-format=reftable` keeps refs in a table, CHERRY_PICK_HEAD
+# and REVERT_HEAD among them, and there the file is not the whole answer. So where git
+# names a ref format that is not `files` (git before 2.44 names none and echoes the
+# option; it has only files), git is asked whether the ref of exactly that name exists
+# (`git show-ref --exists`, which follows none of the ordinary rules), and only a yes is
+# the mark. A cut of 1.0.2 asked for the name's full name instead and took git's answer
+# for an ambiguous name as the mark: there a tag and a branch of a mark's name left every
+# commit ungated (a last review of the candidate). SQUASH_MSG is a message and never a
+# ref. Measured, on git 2.43.0 with refs as files: the files; `show-ref --exists` (0 for
+# git's own mark, with or without other refs of the name; 2 for a tag, a branch and
+# refs/NAME of the name and no mark; 1 for MERGE_HEAD when there is none); and this
+# hook's reading of each answer, with a git planted to give it. Not measured: a reftable
+# repository, which git 2.43.0 cannot make.
+gitdir=$(git rev-parse --git-dir) || exit 1
+case "$(git rev-parse --show-ref-format 2> /dev/null)" in
+  files | --show-ref-format | "") refs_are_files=yes ;;
+  *) refs_are_files=no ;;
+esac
+for doing in MERGE_HEAD:merge "SQUASH_MSG:squash merge" CHERRY_PICK_HEAD:cherry-pick REVERT_HEAD:revert; do
+  name=${doing%%:*}
+  marked=no
+  if [ -e "$gitdir/$name" ]; then
+    marked=yes
+  elif [ "$refs_are_files" = no ] && [ "$name" != SQUASH_MSG ] \
+    && git show-ref --exists "$name" > /dev/null 2>&1; then
+    marked=yes
+  fi
+  if [ "$marked" = yes ]; then
+    echo "pre-commit: a ${doing##*:} is being concluded, so the gate was not run: the tree holds the other commit's tools/gate.sh. Run ./tools/gate.sh yourself once you have read what came in; CI runs it on what is pushed" >&2
+    exit 0
+  fi
+done
 exec ./tools/gate.sh

@@ -54,13 +54,18 @@ if Code.ensure_loaded?(Plug) do
         It runs before the body is read, so it decides on headers. `Mcp-Name` and
         `Mcp-Param-{Name}` may arrive Base64-encoded (`=?base64?...?=`), and this module
         accepts either form; the conn handed to this hook, and to `:authorize_body`, carries
-        each of them in one spelling: plain when the value can be a plain header value
-        (printable ASCII, no space at either end, not shaped like the encoding), encoded when
-        it cannot. A rule on a tool's name written as `get_req_header(conn, "mcp-name") ==
-        ["wipe"]` therefore holds however the client spelled it. A rule on a value outside
-        that set compares with its encoding, or decodes it. A hook that verifies a signature
-        over these two headers verifies the one spelling, not the bytes a client that
-        encoded without need sent.
+        each of them in one spelling, however the client sent it: plain when the value can
+        be a plain header value (printable ASCII, no space at either end, not shaped like the
+        encoding), encoded when it cannot. A rule on a tool's name written as
+        `get_req_header(conn, "mcp-name") == ["wipe"]` therefore holds however the client
+        spelled it. A rule on a value outside that set compares with its encoding, or decodes
+        it. An integer parameter has one header spelling, the integer's decimal string: a
+        request that spells it another way (`42.0`) is refused once its body is read, so for
+        every request that is served this hook read the decimal. Each `Mcp-*` header is one
+        line of UTF-8: a request that repeats one, or sends one that is not UTF-8 as it was
+        sent or once its encoded form is decoded, is refused before this hook runs, so
+        `Plug.Conn.get_req_header/2` returns a list of one or none, and what it holds is text. A hook that verifies a signature over these headers verifies
+        the one spelling, not the bytes a client that encoded without need sent.
       * `:allowed_origins`: `[String.t()]` or `:any`. The specification makes validating
         `Origin` a MUST, to prevent DNS rebinding; which origins are legitimate is host
         knowledge. `:any` must be chosen explicitly.
@@ -545,6 +550,8 @@ if Code.ensure_loaded?(Plug) do
              {:ok, conn} <- check_length_declared(conn),
              {:ok, conn} <- check_content_coding(conn),
              {:ok, conn} <- check_content_type(conn),
+             {:ok, conn} <- check_one_line_each(conn),
+             {:ok, conn} <- check_header_text(conn),
              conn = one_spelling(conn),
              {:ok, conn} <- authorize(conn, opts.authorize) do
           read_body_bounded(conn, opts.read_timeout, opts.connection_timeout)
@@ -671,9 +678,62 @@ if Code.ensure_loaded?(Plug) do
     # "The client MUST use HTTP POST to send JSON-RPC messages."
     defp check_method(%Plug.Conn{method: "POST"} = conn), do: {:ok, conn}
 
+    # The method is not written back: it is the client's bytes, and one that is not UTF-8
+    # could not be encoded into this answer (500, and an error line in the host's log for
+    # each such request, before `authorize/1`).
     defp check_method(conn) do
       {:refused, put_resp_header(conn, "allow", "POST"), 405,
-       error(nil, -32_600, "Method not allowed: #{conn.method}; use POST")}
+       error(nil, -32_600, "Method not allowed; use POST")}
+    end
+
+    # ONE LINE EACH. `Mcp-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and every
+    # `Mcp-Param-{Name}` carry one value, and a field that is one value is sent on one line
+    # (RFC 9110, 5.3). Every line was compared with the body, so two equal lines were served;
+    # the host's hook read a list of two, and the rule this module's own page gives,
+    # `get_req_header(conn, "mcp-name") == ["wipe"]`, did not fire for them. A hop that joins
+    # repeated lines reads `wipe, wipe`. Refused before the hook runs, so the hook is never
+    # handed a list it has to think about.
+    defp check_one_line_each(%{req_headers: headers} = conn) do
+      names = for {name, _value} <- headers, match?("mcp-" <> _, name), do: name
+
+      case names -- Enum.uniq(names) do
+        [] ->
+          {:ok, conn}
+
+        [name | _] ->
+          {:refused, conn, 400,
+           header_error(nil, "#{shown_name(name)} is sent on more than one line")}
+      end
+    end
+
+    # TEXT, OR NOT A VALUE. Every `Mcp-*` header this module reads is text, and one whose
+    # bytes are not UTF-8 was refused where it was read, which for a parameter is after the
+    # hooks: `authorize/1` was handed the bytes as sent. Refused here, so a hook is never
+    # handed an `Mcp-*` value that is no value of its header.
+    #
+    # AS SENT AND AS IT DECODES. The first version read the value as sent, and a value in
+    # the encoded form is ASCII as sent whatever it holds: `=?base64?/w==?=` passed, and the
+    # hook was handed a value that is the byte 0xFF to anyone who decodes it, as the pages
+    # tell a hook to. A header that may be encoded is asked both ways.
+    defp check_header_text(%{req_headers: headers} = conn) do
+      case for {"mcp-" <> _ = name, value} <- headers, not header_text?(name, value), do: name do
+        [] ->
+          {:ok, conn}
+
+        [name | _] ->
+          {:refused, conn, 400, header_error(nil, "#{shown_name(name)} is not valid UTF-8")}
+      end
+    end
+
+    defp header_text?(name, value),
+      do: String.valid?(value) and String.valid?(decode_header_value(name, value))
+
+    # A header's name in an answer: the adapter lower-cases a name and holds it to a token,
+    # and a conn built any other way is not trusted to have.
+    defp shown_name(name) do
+      if byte_size(name) <= 64 and Regex.match?(~r/\A[a-z0-9-]+\z/, name),
+        do: "the #{name} header",
+        else: "an Mcp header"
     end
 
     # A body must declare its length. An MCP request is one complete JSON message under a 1 MiB
@@ -1215,16 +1275,36 @@ if Code.ensure_loaded?(Plug) do
     # The conn keeps holding header values a hop could carry: a decoded value with a control
     # character, a space at either end or a byte outside ASCII is never written into it, and
     # neither is one shaped like the sentinel, which would be decoded a second time below.
-    # A value that does not decode (not Base64, or Base64 with non-canonical trailing bits)
-    # is left as it came and compared with the body as the text it is.
-    defp one_spelling(%{req_headers: headers} = conn) do
-      %{conn | req_headers: Enum.map(headers, &one_spelling_of/1)}
-    end
+    #
+    # WHICHEVER WAY THE CLIENT SENT IT covers the value sent raw, and the first version of
+    # this did not: a value that cannot be a plain header value (`zürich`, a tab inside, the
+    # empty value, text shaped like the sentinel that does not decode) was handed over raw
+    # when it came raw and encoded when it came encoded. It is encoded here in both cases.
+    # A value that is not UTF-8 does not get here: `check_header_text/1` has refused it.
+    #
+    # AN INTEGER HAS ONE SPELLING BECAUSE ONLY ONE IS SERVED. Until 1.0.2 an integer
+    # parameter was compared with the body as a number (the specification's SHOULD: `42.0`
+    # and `42` are equal), so `42.0`, `42.00` and `-0` were each a string of their own to a
+    # hook for one value served. Putting them in decimal here needs to know which parameters
+    # are integers, which is the tool's schema's to say, and the candidate for 1.0.2 asked
+    # the host's catalog for it: a call into the host for a request `authorize/1` had not
+    # yet seen, and a conversion of every digit string sent, at any length. Nothing here
+    # asks the catalog or reads a number now. The hook is handed the header as sent, and
+    # after the body is read a header for an integer must be that integer's decimal string
+    # (`value_matches?/2`), which is what the specification has a client write: `42.0` is
+    # refused. So for every request that is served, the hook read the one spelling.
+    defp one_spelling(%{req_headers: headers} = conn),
+      do: %{conn | req_headers: Enum.map(headers, &one_spelling_of/1)}
 
     defp one_spelling_of({name, value} = header) do
-      case decode_header_value(name, value) do
-        ^value -> header
-        decoded -> if plain_header_value?(decoded), do: {name, decoded}, else: header
+      if decodable?(name) do
+        decoded = decode_header_value(name, value)
+
+        if plain_header_value?(decoded),
+          do: {name, decoded},
+          else: {name, "=?base64?" <> Base.encode64(decoded) <> "?="}
+      else
+        header
       end
     end
 
@@ -1240,81 +1320,38 @@ if Code.ensure_loaded?(Plug) do
     defp printable?(<<c, rest::binary>>) when c in 0x20..0x7E, do: printable?(rest)
     defp printable?(_other), do: false
 
-    # "When validating integer parameter values, servers SHOULD compare the header value and the
-    # body value numerically rather than as strings (e.g., `42.0` and `42` are considered
-    # equal)." String comparison refused a conforming client that wrote the number differently.
     defp value_matches?(header_value, body_value) when is_binary(body_value),
       do: header_value == body_value
 
     defp value_matches?(header_value, true), do: header_value == "true"
     defp value_matches?(header_value, false), do: header_value == "false"
 
-    # The SHOULD above is a NUMERIC comparison, and the first implementation of it read
-    # `Float.parse(header_value) == body_value * 1.0`. A float delivers neither half of what
-    # that comparison owes, and both failures were reachable by an unauthenticated caller:
+    # "When validating integer parameter values, servers SHOULD compare the header value and
+    # the body value numerically rather than as strings (e.g., `42.0` and `42` are considered
+    # equal)." This module did, three ways, and each was a defect:
     #
-    #   TOTALITY   Erlang integers are arbitrary-precision and floats are not, so `body * 1.0`
-    #              raises ArithmeticError above ~1.8e308 -- 310 characters of JSON. The header
-    #              check then crashed into the outer rescue and answered 500 where the
-    #              pre-delta code answered 400, with a stacktrace per request.
-    #   INJECTIVITY Above 2^53 the integer-to-double map is not injective, so 9007199254740993
-    #              and 9007199254740992 are one float. A header naming a DIFFERENT integer than
-    #              the body was accepted and dispatched -- the precise disagreement
-    #              `Mcp-Param-{Name}` exists to prevent.
+    #   * through a float (`Float.parse(header) == body * 1.0`), which raises above 1.8e308
+    #     (a 500 for a 310-character body) and is one float for two integers above 2^53 (a
+    #     header naming a different integer than the body was served);
+    #   * through a grammar wider than JSON's (`042` was served for 42);
+    #   * exactly, through JSON's integer grammar and a fraction of zeros, which is correct
+    #     as a comparison and leaves one value with as many header spellings as zeros: the
+    #     hook that decides on the header (`authorize/1`) cannot be handed one of them
+    #     without the tool's schema, which is the host's catalog, called before the hook.
     #
-    # Parsing the header to an integer instead is total and exact at every magnitude. Compare
-    # integers as integers; a header that is not an integer literal is simply not a match.
-    defp value_matches?(header_value, body_value) when is_integer(body_value) do
-      case integer_header(header_value) do
-        {:ok, value} -> value == body_value
-        :error -> false
-      end
-    end
+    # So the SHOULD is not followed, for a stated reason: the header of an integer is that
+    # integer's decimal string and nothing else. It is the spelling the specification's Value
+    # Encoding has a client write ("integer: Convert to decimal string representation (e.g.,
+    # 42, -7)"), so a client that follows it is served; it is total and exact at every size;
+    # and nothing is converted from a header, whose length is the client's.
+    defp value_matches?(header_value, body_value) when is_integer(body_value),
+      do: header_value == Integer.to_string(body_value)
 
     # `x-mcp-header` "MUST only be applied to parameters with primitive types (integer, string,
     # boolean)", so a map, a list, a float or a null body value cannot be a mirrored parameter
     # and cannot match any header. Returning false rather than interpolating the value is also
     # what keeps an attacker-chosen JSON value out of the refusal message.
     defp value_matches?(_header_value, _body_value), do: false
-
-    # The grammar is JSON's INTEGER grammar plus the spec's `42.0` allowance: an optional `-`,
-    # then either `0` or a non-zero digit followed by digits, then an optional fractional part
-    # that is all zeros.
-    #
-    # An earlier version of this comment said "JSON's own number grammar" over
-    # `~r/\A-?\d+(?:\.0+)?\z/`, and was wrong in BOTH directions -- found by two round-5 lanes,
-    # which is worth recording because the comment was written to justify the narrowing and did
-    # not describe it:
-    #
-    #     "042"    regex ACCEPTED   a JSON decoder -> invalid JSON   <- the hole
-    #     "0042"   regex ACCEPTED   a JSON decoder -> invalid JSON
-    #     "1e2"    regex refused    a JSON decoder -> 100.0          <- valid JSON
-    #     "42E0"   regex refused    a JSON decoder -> 42.0
-    #
-    # Leading zeros are the class the paragraph below claims to exclude, and they reached the
-    # wire: `Mcp-Param-MaxRows: 042` against a body of `42` was 200 and dispatched, so a hop
-    # routing on the literal header and this server executing on the value disagreed.
-    #
-    # EXPONENTS STAY REFUSED, and that is not the same oversight. A body value only reaches this
-    # clause when the decoder read it as an integer, and the decoder (Jason then, OTP's `:json`
-    # from 1.0.2) reads every exponent form as a FLOAT -- `1e2` is `100.0`, not `100`. So no conforming client mirroring an integer has
-    # an exponent spelling to write, and refusing them denies nobody. The comment now says
-    # "integer grammar" because that is what this is.
-    #
-    # Still deliberately no wider. `+42`, `4_2` and `0x2A` are numerically 42 to one parser or
-    # another and none is a spelling JSON can produce for the value being mirrored -- the same
-    # argument that makes `decode_header_value/2` require the Base64 round trip rather than
-    # accept the four spellings `Base.decode64/1` will take. `-0` is admitted, because JSON
-    # does produce it and it names the same integer as `0`.
-    @integer_header ~r/\A-?(?:0|[1-9]\d*)(?:\.0+)?\z/
-
-    defp integer_header(value) do
-      if Regex.match?(@integer_header, value) do
-        {:ok, value |> String.split(".") |> hd() |> String.to_integer()}
-      else
-        :error
-      end
-    end
 
     defp all_match?(values, name, body_value) do
       values != [] and

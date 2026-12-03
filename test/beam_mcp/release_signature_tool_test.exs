@@ -200,6 +200,104 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
     refused(verify(ctx, tarball, json, ["--package", "beam_mcp", "--version", "9.9.9"]), 1)
   end
 
+  # JSON does not say which of two equal keys a reader takes, and readers differ: Jason, which
+  # read this document until 1.0.2, keeps the last and says nothing. So a document could show
+  # one statement to a reader that keeps the first and have another verified here.
+  test "a document that repeats a key is refused, wherever the key is", ctx do
+    flags = ["--package", "beam_mcp", "--version", "9.9.9"]
+
+    {tarball, json} = release(ctx, "twice", "beam_mcp", "9.9.9")
+    "{" <> rest = String.trim_leading(File.read!(json))
+    File.write!(json, ~s({"statement":"another statement",) <> rest)
+    {lines, _} = run = verify(ctx, tarball, json, flags)
+    refused(run, 1)
+    assert Enum.join(lines, "\n") =~ "repeats a key"
+
+    {tarball, json} = release(ctx, "twice-inside", "beam_mcp", "9.9.9")
+    text = File.read!(json)
+    assert [_, _] = String.split(text, ~s("signatures":{))
+
+    File.write!(
+      json,
+      String.replace(text, ~s("signatures":{), ~s("signatures":{"mldsa87":{"signature":"AAAA"},))
+    )
+
+    refused(verify(ctx, tarball, json, flags), 1)
+  end
+
+  # `String.trim/1` decided what may follow the document, and it takes Unicode's white space;
+  # a JSON reader takes four characters. A form feed or a no-break space after the document
+  # was a document here and not JSON to the next reader.
+  test "only JSON's white space may follow the document", ctx do
+    flags = ["--package", "beam_mcp", "--version", "9.9.9"]
+
+    for {tail, n} <- Enum.with_index(["\f", "\v", "\u0085", "\u00A0", "\u2028", "\uFEFF"]) do
+      {tarball, json} = release(ctx, "tail-#{n}", "beam_mcp", "9.9.9")
+      File.write!(json, File.read!(json) <> tail)
+      refused(verify(ctx, tarball, json, flags), 1)
+    end
+
+    {tarball, json} = release(ctx, "tail-json", "beam_mcp", "9.9.9")
+    File.write!(json, File.read!(json) <> " \n\t\r\n")
+    assert {_lines, 0} = verify(ctx, tarball, json, flags)
+  end
+
+  # The document reaches a consumer inside an attestation: the predicate of an in-toto
+  # statement. The page had `jq '.predicate'` take it out, and jq keeps the last of two equal
+  # keys and says nothing, so the tool that refuses a repeated key was handed a document
+  # that no longer had one. `--attested` gives the tool the statement's own bytes.
+  test "--attested reads the document out of the statement an attestation carries", ctx do
+    flags = ["--package", "beam_mcp", "--version", "9.9.9", "--attested"]
+
+    statement = fn predicate ->
+      ~s({"_type":"https://in-toto.io/Statement/v1","subject":[{"name":"x.tar",) <>
+        ~s("digest":{"sha256":"00"}}],"predicateType":"https://example.invalid/t",) <>
+        ~s("predicate":) <> predicate <> "}"
+    end
+
+    {tarball, json} = release(ctx, "attested", "beam_mcp", "9.9.9")
+    document = String.trim(File.read!(json))
+    File.write!(json, statement.(document))
+    {lines, status} = verify(ctx, tarball, json, flags)
+    assert status == 0, Enum.join(lines, "\n")
+    assert [_line] = Enum.filter(lines, &String.starts_with?(&1, "verified:"))
+
+    # The statement without the flag is not a signature document, and a signature document
+    # with the flag is not a statement.
+    refused(verify(ctx, tarball, json, List.delete(flags, "--attested")), 1)
+    File.write!(json, document)
+    refused(verify(ctx, tarball, json, flags), 1)
+
+    # A key twice, in the predicate or beside it: refused, where jq handed on the last.
+    "{" <> rest = document
+
+    for twice <- [
+          statement.(~s({"statement":"another statement",) <> rest),
+          String.replace_suffix(statement.(document), "}", ~s(,"predicate":{}})),
+          String.replace_prefix(statement.(document), "{", ~s({"predicate":{},))
+        ] do
+      File.write!(json, twice)
+      {lines, _} = run = verify(ctx, tarball, json, flags)
+      refused(run, 1)
+      assert Enum.join(lines, "\n") =~ "repeats a key"
+    end
+
+    # A predicate that is not an object.
+    File.write!(json, statement.(~s("a string")))
+    refused(verify(ctx, tarball, json, flags), 1)
+  end
+
+  test "a --require that names no scheme is a usage error", ctx do
+    {tarball, json} = release(ctx, "norequire", "beam_mcp", "9.9.9")
+    flags = ["--package", "beam_mcp", "--version", "9.9.9"]
+
+    for empty <- ["", ",", " , "] do
+      {lines, _} = run = verify(ctx, tarball, json, flags ++ ["--require", empty])
+      refused(run, 2)
+      refute Enum.join(lines, "\n") =~ "** ("
+    end
+  end
+
   test "a flag the tool does not know is a usage error, not a stacktrace", ctx do
     {tarball, json} = release(ctx, "flag", "beam_mcp", "9.9.9")
     flags = ["--package", "beam_mcp", "--version", "9.9.9"]

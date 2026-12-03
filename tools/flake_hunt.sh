@@ -18,8 +18,15 @@
 set -uo pipefail
 runs=${1:-}
 case $runs in '' | *[!0-9]* | 0) echo "usage: tools/flake_hunt.sh <runs> [<out-dir>] (runs: a positive integer, got '$runs')" >&2; exit 2 ;; esac
-out=${2:-${TMPDIR:-/tmp}/beam_mcp-flake-hunt}
-mkdir -p "$out"
+# With no out-dir the logs go to a directory made here, under a name nobody can know
+# beforehand. It was one fixed name in the shared temporary directory, made with `mkdir -p`:
+# an account that had made it first, with links under the next log names, had each run's
+# output written over the file a link pointed at (a review; run so).
+if [ -n "${2:-}" ]; then
+  out=$2; mkdir -p "$out" || exit 2
+else
+  out=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-flake-hunt.XXXXXX") || exit 2
+fi
 base=${FLAKE_HUNT_SEED_BASE:-$(($(date +%s) % 1000000))}
 failed=0
 for i in $(seq 1 "$runs"); do

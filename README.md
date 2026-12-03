@@ -135,8 +135,10 @@ with the uri as data under `2026-07-28`, `-32002` under `2025-11-25`, the code e
 names for it), so what is advertised and what is readable cannot drift. **The uri reaches
 `read_resource/1` as the client sent it, not percent-decoded and not normalised.** So a
 `{var}` is one segment whichever way it is read: it does not match `/` or `\`, `%2F` or
-`%5C`, or a dot segment (`.`, `..`, with `%2E` read as the dot), and no template matches a
-uri holding a control character or the encoding of one. Under `{+var}` separators and `..`
+`%5C`, a `?` or `#` raw or encoded, or a dot segment (`.`, `..`, with `%2E` read as the
+dot); in an authority it takes nothing that divides one (`:`, `@`, `[`, `]`); and no template
+matches a uri holding a control character or the encoding of one, or percent-escapes that do
+not decode to UTF-8. Under `{+var}` separators and `..`
 are matched, because reserved expansion carries them, and what a path may be is the
 reader's to decide; so is anything a file system does with a name. The read is the
 catalog's `read_resource/1`: `{:ok, contents}` with `text` as a string or `blob` as raw bytes
@@ -246,6 +248,9 @@ holds, escaped and cut, or the shape of an exit's term, never the values a call 
 stdio must keep its own output off standard output too, which for Elixir's `Logger` means its
 console handler writing to standard error
 (`config :logger, :default_handler, config: [type: :standard_error]`).
+The reader places every byte of its input or stops: a line that is not JSON, or a
+`Content-Length` frame it cannot place, is answered once and nothing after it is served (the
+module's documentation lists what ends the reading).
 The stdio process serves one client, and that client decides how long: `shutdown` or `exit`
 ends the loop, and the client chooses the revision it is served under (narrow it with
 `supported_versions:`).
@@ -531,10 +536,16 @@ specification lets a client send either header as `=?base64?…?=` and requires 
 intermediaries that need to inspect these values" to decode. This package decodes before it
 compares and before it calls your hooks. It cannot do that for a gateway, a WAF or a proxy
 standing in front: one that allows or denies a tool by the raw header string reads
-`=?base64?d2lwZQ==?=` for the tool this server runs as `wipe`. The same holds for an integer
-parameter: the specification has servers compare the header and the body as numbers, so
-`Mcp-Param-MaxRows: 42.0` and `42.000` are served as the body's `42`, and a hop that compares
-the literal string reads three values where this server reads one.
+`=?base64?d2lwZQ==?=` for the tool this server runs as `wipe`. An integer parameter has
+one spelling once decoded: the integer's decimal string, and no other, so
+`Mcp-Param-MaxRows: 42.0` is refused, `400`, once the body is read (`1.0.1` served it as the
+body's `42`; the specification advises a server to compare the two as numbers, and this one
+does not, so that a hook and a hop that decodes read one string for every request served).
+The encoded form is still decoded first, for an integer as for any value:
+`=?base64?NDI=?=` is served as `42`, and a hop that reads the raw header must decode it. And each `Mcp-*` header is one line of UTF-8: a request that sends
+one twice, or one whose value is not UTF-8 as sent or once its encoded form is decoded, is
+refused, `400`, before either hook runs, so
+`Plug.Conn.get_req_header/2` returns a list of one.
 
 `Mcp-Param-{Name}` is enforced because `tool_definition/1` passes a schema's `x-mcp-header`
 annotation through to `tools/list` verbatim. Advertising that a header is authoritative and then

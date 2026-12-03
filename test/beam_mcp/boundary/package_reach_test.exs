@@ -70,6 +70,13 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :lists,
     :logger,
     :maps,
+    # The schema's pattern check on OTP 27, whose library (PCRE 8) can stop counting and
+    # yielding in a match that tries more than one position: there a pattern is compiled
+    # with a prefix that makes it one try, and run with the step limit its allowance could
+    # spend, which `Regex` has no option for (Schema.one_try/1, run_once/3, 1.0.2).
+    # A pattern and a string; no code, name or file is reached through it. On Elixir 1.20
+    # the package's `Regex` calls are inlined to this module as well.
+    :re,
     :telemetry,
     :trace,
     :unicode,
@@ -116,7 +123,6 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       band: 2,
       binary_to_atom: 1,
       binary_part: 3,
-      binary_to_integer: 1,
       bor: 2,
       bsl: 2,
       bsr: 2,
@@ -129,9 +135,15 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       element: 2,
       error: 1,
       error: 3,
-      # One process is ended by this package, and only this one: the `:xref` server a declared
-      # build started, killed by its keeper when the process that asked for the build has
-      # died (Declared.keep_xref/4, 1.0.2). The pid is the one `:xref.start/1` returned.
+      # A pattern check's process ends with its answer as its reason, so the caller that
+      # watches it reads one message whoever ended it (Schema.alone/1, Schema.answered/3,
+      # Schema.watch/4 and Schema.stopped/2, 1.0.2). The process that exits is the one calling.
+      exit: 1,
+      # Two processes are ended by this package, each one it started itself: the `:xref`
+      # server a declared build started, killed by its keeper when the process that asked for
+      # the build has died (Declared.keep_xref/4, 1.0.2; the pid is the one `:xref.start/1`
+      # returned), and a pattern match that has spent the work its string allows, killed by
+      # its guard (Schema.stopped/2, 1.0.2; the pid is the one `spawn_link/1` returned).
       exit: 2,
       float_to_binary: 2,
       function_exported: 3,
@@ -160,7 +172,13 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       self: 0,
       send: 2,
       spawn: 1,
-      # The keeper of a declared build's `:xref` server (Declared.start_xref/0, 1.0.2).
+      # A pattern match on a string over 256 bytes, linked to the guard that started it and
+      # can stop it when it has spent its allowance (Schema.guarded/3, 1.0.2).
+      spawn_link: 1,
+      # The keeper of a declared build's `:xref` server (Declared.start_xref/0, 1.0.2), and a
+      # pattern check: the one try of a short string, or the guard of a longer one's match
+      # (Schema.alone/1 and Schema.guarded/3, 1.0.2). The caller watches it and is not linked
+      # to it, because the runtime's library can end the process it runs in.
       spawn_monitor: 1,
       system_time: 0,
       # `system_info(:otp_release)`: the stdio transport chooses how to read standard I/O by OTP
@@ -267,15 +285,12 @@ defmodule BeamMCP.Boundary.PackageReachTest do
   defp same_call({from, {:erlang, :binary_to_atom, 2}}), do: {from, {:erlang, :binary_to_atom, 1}}
   defp same_call(edge), do: edge
 
-  # A module a newer compiler calls directly where an older one calls its Elixir wrapper: on
-  # Elixir 1.20 the package's `Regex` calls (match?/2, scan/2, replace/3, escape/1 -- Catalog and
-  # the HTTP transport) reach `:re` as a direct callee, where 1.17 and 1.18 reach only `Regex`
-  # (measured on the CI head and floor legs). The same code, the same reach -- `Regex` is `:re`
-  # -- so `:re` is REQUIRED on the compiler that inlines it and REFUSED on the ones that do not:
-  # a hand-written `:re` call in lib is caught on 1.17 and 1.18, and a compiler that stops
-  # inlining is caught on the head. Nothing else is tolerated: a second module here needs its
-  # own measured reason.
-  @inlined_by_newer_compilers [re: {Regex, ">= 1.20.0"}]
+  # A module a newer compiler calls directly where an older one calls its Elixir wrapper is
+  # REQUIRED on the compiler that inlines it and REFUSED on the ones that do not. Until 1.0.2
+  # `:re` was the one entry (`Regex` is inlined to it on Elixir 1.20); the schema now calls
+  # `:re` itself on every compiler, so it is on the module list and nothing is listed here.
+  # A module added here needs its own measured reason.
+  @inlined_by_newer_compilers []
 
   test "the modules the package calls are exactly the listed ones", %{lib: lib, edges: edges} do
     called = for {_, {m, _, _}} <- edges, m not in lib, uniq: true, do: m
@@ -363,10 +378,22 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     {BeamMCP.Connectome.Tracer, "start/1", {GenServer, :start, 3}},
     {BeamMCP.Connectome.Tracer, "spawn_companion/4", {:erlang, :spawn, 1}},
     # The HTTP/2 connection watchdog monitors the stream that armed it.
-    {BeamMCP.Transport.HTTP, "arm_watchdog_on/2", {:erlang, :spawn, 1}}
+    {BeamMCP.Transport.HTTP, "arm_watchdog_on/2", {:erlang, :spawn, 1}},
+    # One pattern check on a string over 256 bytes: a guard that watches the process that
+    # asked for the check, and under it, linked, the match, which the guard kills past its
+    # allowance of work. Neither outlives the check or the caller.
+    {BeamMCP.Schema, "guarded/3", {:erlang, :spawn_monitor, 1}},
+    {BeamMCP.Schema, "guarded/3", {:erlang, :spawn_link, 1}},
+    # One pattern check on a string of 256 bytes or less: one try under a step limit, 32 for
+    # each byte and 256 besides. It does not watch its starter (it could not act on what it
+    # saw: it is inside the library until it ends) and ends by that count.
+    {BeamMCP.Schema, "alone/1", {:erlang, :spawn_monitor, 1}}
   ]
 
-  test "every process the package starts is started in a listed place, and a bare spawn watches its starter",
+  # Started bare, with no watch on the starter: bounded by a count of its own.
+  @ends_by_its_own_count [{BeamMCP.Schema, "alone/1"}]
+
+  test "every process the package starts is started in a listed place, and a bare spawn watches its starter or ends by a count of its own",
        %{edges: edges} do
     starts =
       for {{m, f, a}, {tm, tf, _} = to} <- edges,
@@ -380,7 +407,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     # A spawned fun with no link has one way to learn its starter is gone: a monitor. xref
     # files a fun's calls under the function the fun is written in, so the check is that the
     # function which spawns also takes a monitor.
-    for {m, where, {:erlang, spawn, 1}} <- @process_starts, spawn in [:spawn, :spawn_monitor] do
+    for {m, where, {:erlang, spawn, 1}} <- @process_starts,
+        spawn in [:spawn, :spawn_monitor],
+        {m, where} not in @ends_by_its_own_count do
       monitors = for {{^m, f, a}, {:erlang, :monitor, 2}} <- edges, "#{f}/#{a}" == where, do: f
       assert monitors != [], "#{inspect(m)}.#{where} spawns a process and takes no monitor"
     end

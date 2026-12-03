@@ -27,6 +27,14 @@ defmodule ProbeAudit.MixProject do
   def application, do: []
 end
 MIX
+# The consumer is built with the Erlang and Elixir this tree names, and with none that a
+# directory above it names. A version manager reads `.tool-versions` from the current
+# directory upward, and the directory above this one is the shared temporary directory:
+# a file another account had written there chose the `mix` that ran here (a review;
+# measured with asdf). release_tarball.sh and sbom.sh unpack the ref's own file, where the
+# ref has one (every tag from v0.4.0 on).
+cp "$here/.tool-versions" "$work/.tool-versions" \
+  || { echo "PROBE NOT MEASURED: .tool-versions could not be copied into the throwaway consumer"; exit 2; }
 cd "$work" || exit 1
 if ! mix deps.get >"$work/deps.get.out" 2>&1; then
   echo "PROBE NOT MEASURED: mix deps.get failed in the throwaway consumer (no registry?)"

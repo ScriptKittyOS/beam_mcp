@@ -52,4 +52,18 @@ run "H6 the red run's whole output is kept" 1 "fail" 1
 run "H7 Elixir 1.20's green summary is a summary" 0 "pass120" 2 "run 1: seed 1001; exit 0; Result: 798 passed" "hunt: 2 run\(s\), 0 failed"
 run "H8 Elixir 1.20's red run is named with its replay" 1 "pass120 fail120" 2 "run 2: seed 1002; exit 2; Result: 797/798 passed" "the restarted collector" "mix test --seed 1002"
 ls "$work/H6/out"/run-1-seed-1001.txt >/dev/null 2>&1 || { echo "    missing: H6's kept output"; bad=1; }
+# H9: with no out-dir the logs go to a directory the run makes for itself, never to the one
+# fixed name the script used ($TMPDIR/beam_mcp-flake-hunt). Under that name, links another
+# account had left for the next log names had `mix test > "$log"` write over the file each
+# pointed at (a review; run so, with the links planted here).
+d=$work/H9; mkdir -p "$d/tmp/beam_mcp-flake-hunt"; echo 0 > "$d/n"; : > "$d/argv"; echo fail > "$d/script"
+echo kept > "$d/victim"; ln -s "$d/victim" "$d/tmp/beam_mcp-flake-hunt/run-1-seed-1001.txt"
+out=$(TMPDIR="$d/tmp" PATH="$work/bin:$PATH" PROBE_DIR=$d PROBE_SCRIPT=$d/script FLAKE_HUNT_SEED_BASE=1000 \
+  bash "$here/tools/flake_hunt.sh" 1 2>&1); rc=$?
+log=$(printf '%s\n' "$out" | sed -n 's/.*(output: \(.*\))$/\1/p')
+if [ "$rc" -eq 1 ] && [ "$(cat "$d/victim")" = kept ] && [ -f "$log" ] && [ "$(dirname "$log")" != "$d/tmp/beam_mcp-flake-hunt" ]; then
+  printf '  %-58s exit %s (want 1)\n' "H9 no out-dir: a directory of the run's own" "$rc"
+else
+  printf '  %-58s exit %s (want 1)  <-- WRONG\n' "H9 no out-dir: a directory of the run's own" "$rc"; bad=1
+fi
 if [ "$bad" -eq 0 ]; then echo "PROBE OK: every run has its own seed; a red or silent run fails the hunt, named with its replay"; else echo "PROBE FAILED"; exit 1; fi

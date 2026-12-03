@@ -8,13 +8,33 @@
 # Installed by tools/install-hooks.sh, as a copy in the clone's own hooks directory. The copy
 # does not follow the tree: when the tracked file has come to differ from the one running,
 # this says so and runs the one that was installed.
+#
+# The terms script it runs is a copy too, put beside it by the installer. git runs commit-msg
+# on a true merge as well, with the merged tree already in the working directory: until 1.0.2
+# this ran ./tools/text_terms.sh from that tree, which is the merged branch's code, run before
+# anyone has read it.
 set -uo pipefail
 msg="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+here="$(cd "$(dirname "$0")" && pwd)"
 cd "$(git rev-parse --show-toplevel)" || exit 1
+# An install from before 1.0.2 pointed core.hooksPath at the tracked tools/hooks, where git
+# runs any hook a checked-out branch adds. Under it this file runs as the tracked one, would
+# compare itself with itself and say nothing: so it names the setting and stops.
+if [ "$(git config core.hooksPath || true)" = "tools/hooks" ]; then
+  echo "commit-msg: core.hooksPath is tools/hooks here (an install from before 1.0.2): git runs any hook a checked-out branch adds under it. Run ./tools/install-hooks.sh once, which moves this clone to copies in .git/hooks; nothing is committed until then (git commit --no-verify is git's own bypass)" >&2
+  exit 1
+fi
 cmp -s "$0" tools/hooks/commit-msg \
   || echo "commit-msg: tools/hooks/commit-msg differs from the installed hook; this run uses the installed one (tools/install-hooks.sh --status)" >&2
-if ! ./tools/text_terms.sh < "$msg" > /dev/null; then
-  echo "commit-msg: the message carries a publication term (tools/text_terms.sh):" >&2
-  ./tools/text_terms.sh < "$msg" >&2
+terms="$here/beam_mcp-text_terms.sh"
+if [ ! -x "$terms" ]; then
+  echo "commit-msg: $terms is missing (the installer puts it there); run ./tools/install-hooks.sh" >&2
+  exit 1
+fi
+cmp -s "$terms" tools/text_terms.sh \
+  || echo "commit-msg: tools/text_terms.sh differs from the installed copy; this run uses the installed one (tools/install-hooks.sh --status)" >&2
+if ! "$terms" < "$msg" > /dev/null; then
+  echo "commit-msg: the message carries a publication term (tools/text_terms.sh, as installed):" >&2
+  "$terms" < "$msg" >&2
   exit 1
 fi

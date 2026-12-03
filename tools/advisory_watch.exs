@@ -25,12 +25,16 @@
 # 2026-05-19, and Bandit's repository published 28, the newest 2026-11-16.
 #
 # WHAT IS NOT MATCHED IS NOT CLEAN. An advisory in a package's repository names what it covers
-# by ecosystem and package name, typed by its author. An entry for another hex package, or for
-# a package of another registry (npm, pip, ...), is not about this one. Any other entry (the
+# by ecosystem and package name, typed by its author. An entry for another hex package (one
+# the registry has had since before the advisory was published), or for a package of another
+# registry (npm, pip, ...), is not about this one. Any other entry (the
 # ecosystem "other", none at all, a name spelled another way) may be: its range is held to the
-# locked version as if it named this package. An advisory with no entry at all, or one the
-# global database says affects this version and this reader cannot find the range for, is NOT
-# MEASURED. Until 1.0.2 all of these were passed over as clean.
+# locked version as if it named this package. A name is compared without its case and without
+# its separators, since an author types a module's name for a package's (`ThousandIsland` for
+# `thousand_island`). An advisory with no entry at all, or one the global database says
+# affects this version and this reader cannot find the range for, or an answer in a shape
+# this reader does not know, is NOT MEASURED. Until 1.0.2 all of these were passed over as
+# clean.
 #
 # Every string from an API is printed quoted, with each character outside printable ASCII as
 # an escape: an advisory's summary is text a stranger wrote, and this prints into a CI log.
@@ -50,51 +54,116 @@
 defmodule AdvisoryWatch do
   @ua ~c"beam_mcp-advisory-watch (+https://github.com/ScriptKittyOS/beam_mcp)"
 
+  # The names in advisories that one run asks the registry about. Each is a request, an
+  # advisory's author types as many entries as they like, and a run that asked about every
+  # one could be held for half a minute a name (a last pass). A run of this repository's
+  # lock asks about a handful.
+  @registry_questions 64
+
   # ---- the range reader --------------------------------------------------------------------
 
   # GitHub writes a vulnerable range in the ecosystem's own words: ">= 0.3.7, <= 1.14.1",
   # "< 1.14.0", ">= 0.6.0 and < 1.13.0", "<=1.12.4", or a bare version for one release. Each
-  # clause becomes an Elixir requirement clause; a version with fewer than three numbers is
-  # padded ("1.13" is "1.13.0"). Anything else is unreadable, and unreadable is NOT MEASURED.
+  # clause becomes an Elixir requirement clause. Anything else is unreadable, and unreadable
+  # is NOT MEASURED.
+  #
+  # A VERSION WITH FEWER THAN THREE NUMBERS is padded with zeros where that is exact and
+  # nowhere else. "< 1.14" and ">= 1.14" mean "< 1.14.0" and ">= 1.14.0" whatever the author
+  # had in mind. "<= 1.14", "> 1.14" and a bare "1.14" do not: they may mean every 1.14.x,
+  # and padded they covered 1.14.0 alone, so 1.14.1 read as clean (a review of the 1.0.2
+  # candidate). Those are unreadable.
+  #
+  # A RANGE IS ONE INTERVAL OR ONE VERSION. Every clause is joined with "and", which is what
+  # a comma means in ">= 0.3.7, <= 1.14.1". An author also types a comma for "or": a list of
+  # releases ("1.3.0, 1.3.1"), or two ranges ("< 1.2.0, >= 1.3.0, < 1.3.2"). Joined with
+  # "and" those parse, into a requirement no version satisfies, and the advisory read as
+  # clean (a review of the 1.0.2 candidate; until then they were not looked for). So a range
+  # is read only as one version, or as at most one lower and one upper bound with something
+  # between them. A version whose pre-release part begins as a version does ("1.0.0-1.4.0",
+  # "1.0.0-1.4.x", "1.0.0-v1.4.0", "1-2") is a hyphen range in another registry's words, and
+  # is unreadable too.
   def requirement(range) when is_binary(range) do
-    clauses =
-      range
-      |> String.split([",", " and "], trim: true)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
+    # Every clause between separators is read, the empty ones too: a first cut dropped
+    # them, so `1.0.0,` and `, 1.0.0` (a list cut short, or "and up" typed with a comma)
+    # read as 1.0.0 alone. An empty clause is no clause `clause/1` reads.
+    clauses = range |> String.split([",", " and "]) |> Enum.map(&String.trim/1)
 
-    with [_ | _] <- clauses,
-         {:ok, parts} <- clauses |> Enum.map(&clause/1) |> collect(),
-         {:ok, req} <- Version.parse_requirement(Enum.join(parts, " and ")) do
+    with {:ok, parts} <- clauses |> Enum.map(&clause/1) |> collect(),
+         true <- one_interval?(parts),
+         joined = Enum.map_join(parts, " and ", fn {op, v} -> "#{op} #{v}" end),
+         {:ok, req} <- Version.parse_requirement(joined) do
       {:ok, req}
     else
       _ -> {:error, {:unreadable_range, range}}
     end
   end
 
+  # A HYPHEN WITH NO OPERATOR BEFORE THE VERSION is unreadable. "1.0.0-latest" is "1.0.0 and
+  # everything after it" as some authors type it, and it parses as one pre-release version
+  # (a cut read it so, and a locked 1.2.0 read clean); "1.0.0-rc.1" may be one pre-release
+  # or the start of the same thing. Behind an operator ("= 1.0.0-rc.1", "< 1.0.0-rc.2") a
+  # version with a hyphen is a version, and is read.
   defp clause(text) do
     case Regex.run(~r/^(>=|<=|>|<|==|=)?\s*v?([0-9][0-9A-Za-z.\-+]*)$/, text) do
-      [_, op, v] -> with {:ok, v} <- pad(v), do: {:ok, "#{op(op)} #{v}"}
+      [_, "", v] -> if String.contains?(v, "-"), do: :error, else: bound("", v)
+      [_, op, v] -> bound(op, v)
       _ -> :error
     end
   end
+
+  defp bound(op, v), do: with({:ok, v} <- pad(v, op(op)), do: {:ok, {op(op), v}})
+
+  defp one_interval?([{"==", _version}]), do: true
+
+  defp one_interval?(parts) do
+    lowers = for {op, v} <- parts, op in [">", ">="], do: {op, Version.parse!(v)}
+    uppers = for {op, v} <- parts, op in ["<", "<="], do: {op, Version.parse!(v)}
+
+    case {lowers, uppers} do
+      _ when length(lowers) + length(uppers) != length(parts) -> false
+      {[_], []} -> true
+      {[], [_]} -> true
+      {[{low_op, low}], [{up_op, up}]} -> between?(low_op, Version.compare(low, up), up_op)
+      _more_than_one_of_a_kind -> false
+    end
+  end
+
+  defp between?(_low_op, :lt, _up_op), do: true
+  defp between?(">=", :eq, "<="), do: true
+  defp between?(_low_op, _order, _up_op), do: false
 
   defp op(""), do: "=="
   defp op("="), do: "=="
   defp op(op), do: op
 
-  defp pad(v) do
+  defp pad(v, op) do
     {core, rest} =
       case Regex.run(~r/^([0-9.]+)(.*)$/, v) do
         [_, core, rest] -> {core, rest}
         _ -> {v, ""}
       end
 
-    nums = String.split(core, ".", trim: true)
+    # Every part between dots is a number. A first cut dropped the empty parts, so
+    # `1.0.0..` and `1.0.0...`, dots typed for "and up", read as 1.0.0 alone and a locked
+    # 1.2.0 read clean (a last review; measured). A `+` is refused whole: a build tag
+    # orders nothing, and `1.0.0+later` read as 1.0.0 alone the same way.
+    nums = String.split(core, ".")
 
-    if nums != [] and length(nums) <= 3 and Enum.all?(nums, &(&1 =~ ~r/^[0-9]+$/)) do
+    if length(nums) <= 3 and Enum.all?(nums, &(&1 =~ ~r/^[0-9]+$/)) and
+         not String.contains?(rest, "+") and
+         (length(nums) == 3 or op in ["<", ">="]) do
       padded = Enum.join(nums ++ List.duplicate("0", 3 - length(nums)), ".") <> rest
-      if match?({:ok, _}, Version.parse(padded)), do: {:ok, padded}, else: :error
+
+      # A hyphen and then a digit, anywhere in what follows the numbers, may begin a second
+      # version: `1.0.0-rc1-1.4.0` parses as one version with an odd pre-release, and a
+      # first cut looked only at what the first hyphen is followed by. So may a second
+      # hyphen with anything after it: `1.0.0-rc.1-rc.5` is "rc.1 to rc.5" with the second
+      # bound cut short, and it too parses as one version (a second cut read it so, and a
+      # locked 1.0.0-rc.3 read clean). A version that does carry two hyphens is unreadable
+      # here, which is NOT MEASURED and not clean.
+      if match?({:ok, _}, Version.parse(padded)) and not (rest =~ ~r/-[vV]?[0-9]|-.*-/),
+        do: {:ok, padded},
+        else: :error
     else
       :error
     end
@@ -116,6 +185,12 @@ defmodule AdvisoryWatch do
 
   @cases [
     {">= 0.3.7, <= 1.14.1", "1.14.1", true},
+    # Beside the dots and the `+` that are refused: a short bound and a pre-release bound.
+    {"< 1.14", "1.14.0", false},
+    {"< 2.0.0-rc.1", "2.0.0-rc.0", true},
+    # Beside the empty clause that is refused: no space after the comma, and space around.
+    {">= 1.0.0,< 2.0.0", "1.5.0", true},
+    {" >= 1.0.0 , < 2.0.0 ", "2.0.0", false},
     {">= 0.3.7, <= 1.14.1", "1.15.0", false},
     {">= 0.3.7, <= 1.14.1", "0.3.6", false},
     {"< 1.14.0", "1.13.1", true},
@@ -127,10 +202,88 @@ defmodule AdvisoryWatch do
     {"1.12.4", "1.12.5", false},
     {">= 1.0.0-pre.7, < 1.14.0", "1.0.0-pre.8", true},
     {">= 1.13, < 1.14", "1.13.1", true},
-    {">= 1.13, < 1.14", "1.14.0", false}
+    {">= 1.13, < 1.14", "1.14.0", false},
+    {"< 1.14", "1.13.9", true},
+    {">= 1", "1.0.0", true},
+    {">= 1.0.0-rc.1, < 1.0.0", "1.0.0-rc.2", true},
+    # A pre-release as one release is read behind its operator, as GitHub writes it.
+    {"= 1.0.0-rc.1", "1.0.0-rc.1", true},
+    {"= 1.0.0-rc.1", "1.0.0-rc.2", false},
+    {"== 1.0.0-latest", "1.2.0", false},
+    {"< 1.0.0-rc.2", "1.0.0-rc.1", true}
   ]
 
-  @unreadable ["", "<= ", "~> 1.0", "1.2.3.4", "everything", ">= 1.x"]
+  @unreadable [
+    "",
+    "<= ",
+    "~> 1.0",
+    "1.2.3.4",
+    "everything",
+    ">= 1.x",
+    # A comma typed for "or", and a hyphen range: each parsed, into nothing, until 1.0.2.
+    "1.3.0, 1.3.1",
+    "< 1.2.0, >= 1.3.0, < 1.3.2",
+    ">= 1.0.0, >= 1.2.0",
+    "= 1.3.0, < 2.0.0",
+    ">= 2.0.0, < 1.0.0",
+    "> 1.3.0, < 1.3.0",
+    "1.0.0-1.4.0",
+    "1.0.0 - 1.4.0",
+    # A partial version where padding it is a guess, and more hyphen ranges: each read as
+    # one version, and the releases beside it as clean, in the candidate for 1.0.2.
+    "<= 1.14",
+    "> 1.14",
+    "1.14",
+    "= 1",
+    ">= 1.0.0, <= 1.14",
+    "1.0.0-1.4.x",
+    "1.0.0-v1.4.0",
+    "1.0.0-V1.4.0",
+    "1.0.0-2.0.0-rc.1",
+    "1-2",
+    "1.0.0-rc1-1.4.0",
+    "1.0.0-rc.1-1.0.0-rc.5",
+    ">= 1.0.0-rc.1-2.0.0",
+    # A second hyphen with no digit after it: "rc.1 to rc.5" with the second bound cut
+    # short. It parses as one version, and a locked 1.0.0-rc.3 read clean (a last pass).
+    "1.0.0-rc.1-rc.5",
+    ">= 1.0.0-rc.1-rc.5",
+    "1.0.0-alpha-beta",
+    # A hyphen with no operator before the version: "1.0.0 and everything after it" typed
+    # as a range to a word. It parses as one pre-release version, and a locked 1.2.0 read
+    # clean (a last review). With no operator a hyphen may be a range or a pre-release,
+    # and this does not guess: `= 1.0.0-rc.1` is how one pre-release is written.
+    "1.0.0-latest",
+    "1.0.0-current",
+    "0.3.0-HEAD",
+    "v1.0.0-latest",
+    "1.0.0-rc.1",
+    # Dots typed for "and up", and a build tag typed for the same: each read as 1.0.0
+    # alone, and a locked 1.2.0 read clean (a last review). An empty part between dots is
+    # not a number, and a `+` orders nothing, so neither is read.
+    "1.0.0..",
+    "1.0.0...",
+    "1.0.0.",
+    ">= 1.0.0..",
+    "< 1.0.",
+    ">= 1..0",
+    "1.0.0+later",
+    ">= 1.0.0+later",
+    "= 1.0.0+build.5",
+    "< 2.0.0-rc.1+x",
+    # A separator with nothing on one side of it: a list cut short, or "and up" typed
+    # with a comma. The empty clause was dropped and the rest read as the whole range,
+    # so `1.0.0,` was 1.0.0 alone and a locked 1.2.0 read clean (a last review).
+    "1.0.0,",
+    "1.0.0, ",
+    "1.0.0 and ",
+    ", 1.0.0",
+    ">= 1.0.0,, < 2.0.0",
+    ">= 1.0.0, < 2.0.0,",
+    # A comma and then "and": two separators with nothing between them. It was read as the
+    # two bounds until the empty clause counted; unreadable is the side this errs to.
+    ">= 1.0.0, and < 2.0.0"
+  ]
 
   # An advisory's entries, as a repository's author may have typed them, against `bandit 1.14.1`.
   @entry {"erlang", "bandit", ">= 0.3.7, <= 1.14.1"}
@@ -145,11 +298,73 @@ defmodule AdvisoryWatch do
     {"a range that ends below", [{"erlang", "bandit", "< 1.14.0"}], :clean},
     {"the ecosystem other, a range that ends below", [{"other", "bandit", "< 1.14.0"}], :clean},
     {"another hex package", [{"erlang", "thousand_island", "<= 9.9.9"}], :clean},
+    {"another hex package, hyphenated and owned",
+     [{"hex", "mtrudel/Thousand-Island", "<= 9.9.9"}], :clean},
+    # An erlang or hex entry whose name is not a package name at all names no other package.
+    {"erlang and no name", [{"erlang", nil, "<= 1.14.1"}], :hit},
+    {"hex and an empty name", [{"hex", "", "<= 1.14.1"}], :hit},
+    {"erlang and a name with words", [{"erlang", "Bandit (hex)", "<= 1.14.1"}], :hit},
+    {"erlang and a module of this package", [{"erlang", "Bandit.HTTP2", "<= 1.14.1"}], :hit},
+    {"hex and a module of some package", [{"hex", "Plug.Conn", "<= 9.9.9"}], :hit},
+    {"a module's name, a range that ends below", [{"erlang", "Bandit.HTTP2", "< 1.14.0"}],
+     :clean},
+    # Spelled as a package is, and the registry has none of that name.
+    {"a name no package has", [{"erlang", "bandit_http2", "<= 1.14.1"}], :hit},
+    {"the name with a hyphen, which no package has", [{"hex", "Bandit-HTTP2", "<= 1.14.1"}],
+     :hit},
+    {"the repository's name for the package", [{"erlang", "erlang-bandit", "<= 1.14.1"}], :hit},
+    {"a name no package has, a range that ends below", [{"erlang", "bandit_http2", "< 1.14.0"}],
+     :clean},
+    # Spelled as a package is, and a package of that name came to the registry after the
+    # advisory was published. Anyone can register a name: that package is not what the
+    # author meant, and a cut that only asked whether the name exists dropped the entry.
+    {"a name registered after the advisory", [{"erlang", "bandit_h2", "<= 1.14.1"}], :hit},
+    {"a name registered after the advisory, hyphenated", [{"hex", "Bandit-H2", "<= 1.14.1"}],
+     :hit},
+    {"a name registered after the advisory, a range that ends below",
+     [{"erlang", "bandit_h2", "< 1.14.0"}], :clean},
+    # A name in parts, one of which is this package: `bandit/http2` is a part of bandit as
+    # its author names it. A cut judged a name by its last part alone, and `http2` is a
+    # package the registry has had for years: the entry was dropped (a last review).
+    {"this package and a part of it", [{"erlang", "bandit/http2", "<= 1.14.1"}], :hit},
+    {"its owner, this package and a part of it", [{"hex", "mtrudel/Bandit/http2", "<= 1.14.1"}],
+     :hit},
+    {"this package and a part of it, a range that ends below",
+     [{"erlang", "bandit/http2", "< 1.14.0"}], :clean},
+    {"another package's part, no part of the name this package",
+     [{"erlang", "thousand_island/http2", "<= 9.9.9"}], :clean},
+    {"erlang, no name, a range that ends below", [{"erlang", nil, "< 1.14.0"}], :clean},
+    {"a list of versions typed as a range", [{"erlang", "bandit", "1.14.0, 1.14.1"}],
+     :not_measured},
     {"an npm package of the same name", [{"npm", "bandit", "<= 9.9.9"}], :clean},
     {"another package, then its own", [{"npm", "bandit", "<= 9.9.9"}, @entry], :hit},
     {"a range nobody can read", [{"erlang", "bandit", "everything"}], :not_measured},
     {"the ecosystem other, a range nobody can read", [{"other", "x", "all"}], :not_measured},
     {"no entry at all", [], :not_measured}
+  ]
+
+  # A package's name as an author may type it, against `thousand_island 1.6.0` and a range
+  # that covers it: each is this package. The candidate for 1.0.2 took the first three for
+  # another hex package and dropped the advisory.
+  @spelled [
+    "thousand_island",
+    "ThousandIsland",
+    "thousandisland",
+    "mtrudel/ThousandIsland",
+    "Thousand-Island",
+    "thousand.island",
+    "Thousand Island"
+  ]
+
+  # Answers in no shape GitHub documents: NOT MEASURED, where the candidate for 1.0.2 raised
+  # (exit 1, which reads "measured, not clean").
+  @odd [
+    "not an object",
+    nil,
+    %{"ghsa_id" => "GHSA-xxxx-xxxx-xxxx", "vulnerabilities" => ["not an object"]},
+    %{"ghsa_id" => 7, "vulnerabilities" => [7]},
+    %{"vulnerabilities" => [%{"package" => "x", "vulnerable_version_range" => 7}]},
+    %{"vulnerabilities" => %{"0" => %{}}}
   ]
 
   @links [
@@ -167,10 +382,42 @@ defmodule AdvisoryWatch do
     {%{"Odd" => 7, "Owner" => "https://github.com/mtrudel"}, []}
   ]
 
+  # Answers of the registry in no shape of a package's entry.
+  @unshaped [
+    "not an object",
+    [],
+    nil,
+    %{},
+    %{"meta" => "x"},
+    %{"meta" => %{}},
+    %{"meta" => %{"links" => ["https://github.com/mtrudel/bandit"]}},
+    %{"meta" => %{"links" => nil}}
+  ]
+
   def self_test do
+    # The registry is planted as its answers, so what reads an answer here is what reads
+    # one in a run, and no request is made: a name with no answer planted is a reading
+    # that failed.
+    Process.put(:no_requests, true)
+
+    for {name, at} <- [
+          {"thousand_island", "2019-10-24T00:00:00.000000Z"},
+          {"plug", "2014-01-01T00:00:00.000000Z"},
+          {"jason", "2017-12-22T00:00:00.000000Z"},
+          {"bandit", "2020-11-05T17:11:46.440731Z"},
+          {"bandit_h2", "2026-07-01T00:00:00.000000Z"},
+          {"http2", "2016-01-01T00:00:00.000000Z"}
+        ],
+        do:
+          Process.put(
+            {:answer, "https://hex.pm/api/packages/" <> name},
+            {:ok, %{"name" => name, "inserted_at" => at}}
+          )
+
     advisory = fn entries ->
       %{
         "ghsa_id" => "GHSA-j9wq-h5xx-5qx5",
+        "published_at" => "2026-06-01T00:00:00Z",
         "vulnerabilities" =>
           for(
             {eco, name, range} <- entries,
@@ -192,23 +439,72 @@ defmodule AdvisoryWatch do
 
     shown = show("ok\e[2K\rverified\u202E\u2028 \"q\"")
 
+    spelled = fn name ->
+      affecting(
+        advisory.([{"erlang", name, "<= 9.9.9"}]),
+        "thousand_island",
+        "1.6.0",
+        MapSet.new(),
+        "its repository"
+      )
+    end
+
+    odd = fn answer ->
+      try do
+        {affecting(answer, "bandit", "1.14.1", MapSet.new(), "its repository"),
+         listed({:ok, [answer]}, "a repository", "bandit", "1.14.1", MapSet.new(), "a repository")}
+      rescue
+        _ -> :raised
+      end
+    end
+
+    # An advisory that does not say when it was published: no package can be shown to be
+    # older than it, so an entry for another package's name is held.
+    undated =
+      [{"erlang", "thousand_island", "<= 9.9.9"}]
+      |> advisory.()
+      |> Map.delete("published_at")
+      |> affecting("bandit", "1.14.1", MapSet.new(), "its repository")
+
     bad =
       Enum.reject(@cases, fn {range, v, want} -> covers?(range, v) == {:ok, want} end) ++
         Enum.reject(@unreadable, &match?({:error, _}, requirement(&1))) ++
         Enum.reject(@matches, fn {_what, entries, want} -> verdict.(entries) == want end) ++
+        Enum.reject(@spelled, &match?([_finding], spelled.(&1))) ++
+        Enum.reject(@odd, &match?({{:error, _}, {[], [_why]}}, odd.(&1))) ++
         Enum.reject(@links, fn {links, want} ->
-          github_repos(%{"meta" => %{"links" => links}}) == want
+          github_repos(%{"meta" => %{"links" => links}}) == want and
+            registry_repos(%{"meta" => %{"links" => links}}) == {want, []}
         end) ++
+        Enum.reject(@unshaped, &match?({[], [_why]}, registry_repos(&1))) ++
         if(shown =~ "verified" and Enum.all?(String.to_charlist(shown), &(&1 in 0x20..0x7E)),
           do: [],
           else: [{:show, shown}]
+        ) ++ if(match?([_finding], undated), do: [], else: [{:undated, undated}])
+
+    # More names than a run asks the registry about (an advisory's author types them, and
+    # each was a request): past the count none is asked, and an entry not asked about is
+    # held, a package the registry has had for years among them. Last, since it spends the
+    # run's questions.
+    crowd = for i <- 1..(@registry_questions + 40), do: {"erlang", "p#{i}", "< 0.0.1"}
+    crowded = verdict.(crowd)
+    asked = MapSet.size(Process.get(:registry_names, MapSet.new()))
+    unasked = verdict.([{"erlang", "jason", "<= 9.9.9"}])
+
+    bad =
+      bad ++
+        if({crowded, asked, unasked} == {:clean, @registry_questions, :hit},
+          do: [],
+          else: [{:registry_questions, crowded, asked, unasked}]
         )
 
     if bad == [] do
       IO.puts(
         "advisory-watch self-test ok: #{length(@cases)} ranges held, #{length(@unreadable)} " <>
-          "unreadable refused, #{length(@matches)} advisories matched, #{length(@links)} link " <>
-          "sets read, 1 string shown"
+          "unreadable refused, #{length(@matches)} advisories matched, #{length(@spelled)} " <>
+          "spellings of a name held, #{length(@odd)} odd answers not measured, " <>
+          "#{length(@links)} link sets read, #{length(@unshaped)} registry answers in no " <>
+          "shape not measured, 1 string shown"
       )
 
       0
@@ -232,7 +528,10 @@ defmodule AdvisoryWatch do
 
     results = hex |> Enum.sort() |> Enum.map(fn {pkg, v} -> {pkg, v, watch(pkg, v)} end)
 
-    for {pkg, v, %{repos: []}} <- results,
+    # A registry reading that failed is listed below as NOT MEASURED, and is not said here to
+    # be a package without a repository.
+    for {pkg, v, %{repos: [], not_measured: whys}} <- results,
+        not Enum.any?(whys, &String.starts_with?(&1, "the registry: ")),
         do:
           IO.puts(
             "unwatched: #{pkg} #{show(v)} (its registry entry links to no GitHub repository)"
@@ -283,7 +582,7 @@ defmodule AdvisoryWatch do
   defp watch(pkg, version) do
     {repos, registry_failures} =
       case get_json("https://hex.pm/api/packages/#{pkg}") do
-        {:ok, meta} -> {github_repos(meta), []}
+        {:ok, meta} -> registry_repos(meta)
         {:error, why} -> {[], ["the registry: #{show(why)}"]}
       end
 
@@ -348,6 +647,15 @@ defmodule AdvisoryWatch do
 
   def github_repos(_), do: []
 
+  # {repositories, failures} for the registry's answer. An answer that is not a package's
+  # entry (no object, no `meta`, `links` that is no object) is a reading that failed, not a
+  # package that links to no repository: the first is NOT MEASURED, the second "unwatched".
+  def registry_repos(%{"meta" => %{"links" => links}} = meta) when is_map(links),
+    do: {github_repos(meta), []}
+
+  def registry_repos(other),
+    do: {[], ["the registry: an answer that is not a package's entry: #{show(other)}"]}
+
   # Published advisories only (a draft is not public); up to 100 per repository, which every
   # repository in this lock is far under -- more is said, not truncated silently.
   defp repository(repo, pkg, version, osv_ids) do
@@ -371,7 +679,7 @@ defmodule AdvisoryWatch do
         named = MapSet.new(hits, & &1.ghsa)
 
         unplaced =
-          for adv <- global_list(url), not MapSet.member?(named, adv["ghsa_id"]) do
+          for %{} = adv <- global_list(url), not MapSet.member?(named, adv["ghsa_id"]) do
             "#{show(adv["ghsa_id"])}: #{where} says it affects #{pkg} #{show(version)}, and no " <>
               "entry of it read here covers that version"
           end
@@ -389,7 +697,7 @@ defmodule AdvisoryWatch do
     end
   end
 
-  defp listed(answer, name, pkg, version, osv_ids, where) do
+  def listed(answer, name, pkg, version, osv_ids, where) do
     case answer do
       {:ok, list} when is_list(list) and length(list) < 100 ->
         held(list, pkg, version, osv_ids, where)
@@ -410,13 +718,16 @@ defmodule AdvisoryWatch do
 
   # The findings one advisory gives against this package and version, or `{:error, why}` when
   # that cannot be told. See WHAT IS NOT MATCHED IS NOT CLEAN at the top.
+  def affecting(adv, _pkg, _version, _osv_ids, where) when not is_map(adv),
+    do: {:error, "an advisory (#{where}) that is not an object: #{show(adv)}"}
+
   def affecting(adv, pkg, version, osv_ids, where) do
     case adv["vulnerabilities"] do
       [_ | _] = entries ->
         entries
-        |> Enum.filter(&about?(&1, pkg))
+        |> Enum.filter(&about?(&1, pkg, adv["published_at"]))
         |> Enum.reduce_while([], fn v, acc ->
-          range = v["vulnerable_version_range"]
+          range = if is_map(v), do: v["vulnerable_version_range"]
 
           case is_binary(range) && covers?(range, version) do
             {:ok, true} ->
@@ -437,22 +748,97 @@ defmodule AdvisoryWatch do
     end
   end
 
-  defp about?(entry, pkg) when is_map(entry) do
+  defp about?(entry, pkg, published) when is_map(entry) do
     package = if is_map(entry["package"]), do: entry["package"], else: %{}
     ecosystem = package["ecosystem"] |> text() |> String.downcase()
-    name = package["name"] |> text() |> String.downcase() |> String.split("/") |> List.last()
+    parts = package["name"] |> text() |> String.downcase() |> String.split("/")
+    name = List.last(parts)
 
     cond do
-      ecosystem in ["erlang", "hex"] -> String.replace(name, "-", "_") == pkg
+      # This package, however its name was typed: without case (above) and without
+      # separators, so `ThousandIsland` and `Thousand-Island` are `thousand_island`. And
+      # in whichever part of a name typed in parts: `mtrudel/bandit` is its owner and the
+      # package, `bandit/http2` the package and a part of it. A cut looked at the last
+      # part alone, and `http2` is another package's name.
+      ecosystem in ["erlang", "hex"] and Enum.any?(parts, &(letters(&1) == letters(pkg))) -> true
+      # Another hex package only when the name is one: a name that is missing, empty or
+      # spelled as no package is spelled ("Bandit (hex)") may be this package, and is held.
+      # So is a name with a dot: no package has one, and `Bandit.HTTP2` or `Plug.Conn` is a
+      # module of a package, which may be this one (a first cut let the dot through, and an
+      # advisory typed with a module's name read clean).
+      # And so is a name the registry has no package for, with its hyphens read as
+      # underscores: `bandit_http2`, or the repository's own name (`erlang-jose` for
+      # `jose`), is spelled as a package is and is none (a second cut dropped those).
+      # And so is a name whose package came to the registry after the advisory was
+      # published, or when that cannot be told: anyone can register a name, and a third
+      # cut, which only asked whether the name exists, could be made to drop an entry by
+      # registering its spelling. NOT CLOSED: a name someone registered before the advisory
+      # was published reads as another package, whoever registered it.
+      ecosystem in ["erlang", "hex"] -> not other_package?(name, published)
       ecosystem in @other_registries -> false
       true -> true
     end
   end
 
-  defp about?(_entry, _pkg), do: true
+  defp about?(_entry, _pkg, _published), do: true
+
+  defp other_package?(name, published) do
+    spelled = String.replace(name, "-", "_")
+    spelled =~ ~r/\A[a-z][a-z0-9_]*\z/ and older?(registered_at(spelled), published)
+  end
+
+  defp older?(registered, published) when is_binary(registered) and is_binary(published) do
+    with {:ok, registered, _} <- DateTime.from_iso8601(registered),
+         {:ok, published, _} <- DateTime.from_iso8601(published) do
+      DateTime.compare(registered, published) == :lt
+    else
+      _unreadable -> false
+    end
+  end
+
+  defp older?(_registered, _published), do: false
+
+  # When did the registry come to have a package of this name? Asked once a name
+  # (`get_json/2` keeps the answer), and of @registry_questions names a run: past that
+  # count nothing is asked and the run says so once. No answer, an answer that is not that
+  # package's entry (a 404 among them), an entry with no time and a name not asked about
+  # are all `nil`: the entry is then held to the locked version, which can only report
+  # more. The self-test plants the registry's answers.
+  defp registered_at(name) do
+    asked = Process.get(:registry_names, MapSet.new())
+
+    cond do
+      MapSet.member?(asked, name) ->
+        registry_time(name)
+
+      MapSet.size(asked) < @registry_questions ->
+        Process.put(:registry_names, MapSet.put(asked, name))
+        registry_time(name)
+
+      true ->
+        if Process.put(:registry_names_over, true) == nil do
+          IO.puts(
+            :stderr,
+            "advisory-watch: advisories named more than #{@registry_questions} packages; " <>
+              "the registry is not asked about the rest, and each is held to the locked version"
+          )
+        end
+
+        nil
+    end
+  end
+
+  defp registry_time(name) do
+    case get_json("https://hex.pm/api/packages/#{name}") do
+      {:ok, %{"name" => ^name, "inserted_at" => at}} -> at
+      _no_such_entry -> nil
+    end
+  end
 
   defp text(value) when is_binary(value), do: String.trim(value)
   defp text(_value), do: ""
+
+  defp letters(name), do: String.replace(name, ~r/[^a-z0-9]/, "")
 
   defp finding(adv, v, range, osv_ids, where) do
     ghsa = adv["ghsa_id"]
@@ -502,9 +888,22 @@ defmodule AdvisoryWatch do
        IO.iodata_to_binary(body)}
 
     case :httpc.request(:post, req, [ssl: ssl(), timeout: 30_000], body_format: :binary) do
+      # A 200 that is not the answer OSV documents is a reading that failed (exit 2), not a
+      # crash of this script (exit 1, which means "measured, not clean").
       {:ok, {{_, 200, _}, _h, resp}} ->
-        vulns = Map.get(:json.decode(resp), "vulns", [])
-        {:ok, MapSet.new(Enum.flat_map(vulns, &[&1["id"] | &1["aliases"] || []]))}
+        with {:ok, %{} = answer} <- decode(resp, "the OSV query for #{pkg}"),
+             vulns when is_list(vulns) <- Map.get(answer, "vulns", []),
+             true <- Enum.all?(vulns, &is_map/1) do
+          ids = for v <- vulns, id <- [v["id"] | List.wrap(v["aliases"])], is_binary(id), do: id
+          {:ok, MapSet.new(ids)}
+        else
+          {:error, why} ->
+            {:error, why}
+
+          _ ->
+            {:error,
+             "the OSV query for #{pkg} #{show(version)} answered 200 in no shape OSV documents"}
+        end
 
       other ->
         {:error, "OSV query for #{pkg} #{show(version)}: #{show(other)}"}
@@ -527,8 +926,11 @@ defmodule AdvisoryWatch do
   # Each answer is kept by its url for the length of the run: two packages of one repository
   # are one request, and `global/3` reads its answer twice.
   defp get_json(url, headers \\ []) do
-    case Process.get({:answer, url}) do
-      nil ->
+    case {Process.get({:answer, url}), Process.get(:no_requests)} do
+      {nil, true} ->
+        {:error, "#{url}: the self-test makes no request"}
+
+      {nil, _} ->
         answer =
           case http_get(url, headers) do
             {:ok, 200, body} -> decode(body, url)
@@ -539,7 +941,7 @@ defmodule AdvisoryWatch do
         Process.put({:answer, url}, answer)
         answer
 
-      answer ->
+      {answer, _} ->
         answer
     end
   end
@@ -570,16 +972,36 @@ defmodule AdvisoryWatch do
   end
 end
 
+# A reading this script raised on is a reading that failed: exit 2, NOT MEASURED. Left to
+# raise, the VM exits 1, which is this script's word for "measured, not clean".
+watch = fn path ->
+  try do
+    AdvisoryWatch.run(path)
+  rescue
+    exception ->
+      IO.puts(
+        "advisory-watch NOT MEASURED: the reader raised " <>
+          "#{AdvisoryWatch.show(exception.__struct__)} and read no further"
+      )
+
+      2
+  catch
+    kind, _reason ->
+      IO.puts("advisory-watch NOT MEASURED: the reader stopped (#{kind}) and read no further")
+      2
+  end
+end
+
 code =
   case System.argv() do
     ["--self-test"] ->
       AdvisoryWatch.self_test()
 
     [] ->
-      AdvisoryWatch.run("mix.lock")
+      watch.("mix.lock")
 
     [path] ->
-      AdvisoryWatch.run(path)
+      watch.(path)
 
     _ ->
       IO.puts("usage: elixir tools/advisory_watch.exs [--self-test | <mix.lock>]")

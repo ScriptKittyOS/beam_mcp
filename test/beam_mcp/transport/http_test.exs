@@ -377,6 +377,18 @@ defmodule BeamMCP.Transport.HTTPTest do
       assert conn.status == 405
     end
 
+    # The method was written into the 405. A method is the client's bytes, and one that is
+    # not UTF-8 could not be encoded into the answer: 500 and an error line in the host's
+    # log for each such request, before `authorize/1`.
+    test "a method that is not text is refused as any other, and is not written back" do
+      for method <- [<<"GE", 0xFF>>, "GET\r\nX: y", String.duplicate("A", 5_000)] do
+        conn = HTTP.call(%{conn(:get, "/mcp") | method: method}, opts())
+        assert conn.status == 405
+        assert byte_size(conn.resp_body) < 200
+        assert Jason.decode!(conn.resp_body)["error"]["message"] == "Method not allowed; use POST"
+      end
+    end
+
     test "an empty body is a parse error, not an exception" do
       conn =
         :post
@@ -976,45 +988,248 @@ defmodule BeamMCP.Transport.HTTPTest do
       end
     end
 
-    test "every Mcp-Name header is rewritten, not the first" do
+    # The four that follow were found by the review of the 1.0.2 candidate: three more ways
+    # the hook read one string for a value the server went on to serve under another.
+
+    # A header sent on two equal lines was served, since every line matched the body; the
+    # hook read a list of two, so the rule this module's own page gives, `== ["echo"]`, did
+    # not fire. A field that is one value is sent on one line (RFC 9110, 5.3).
+    test "an Mcp header on more than one line is refused before either hook runs" do
       parent = self()
 
       o =
         opts(
-          authorize: fn c ->
-            send(parent, {:names, get_req_header(c, "mcp-name")})
+          authorize: fn _c ->
+            send(parent, :hook_ran)
+            :ok
+          end,
+          dispatch: fn n, a, _o ->
+            send(parent, {:dispatched, n})
+            {:ok, a}
+          end
+        )
+
+      for {name, value} <- [
+            {"mcp-name", "echo"},
+            {"mcp-name", sentinel("echo")},
+            {"mcp-method", "tools/call"},
+            {@hdr, @modern},
+            {"mcp-param-region", "eu"}
+          ] do
+        conn =
+          :post
+          |> conn("/mcp", Jason.encode!(call_body(%{"region" => "eu"})))
+          |> put_req_header("content-type", "application/json")
+
+        headers = call_headers([{"mcp-param-region", "eu"}]) ++ [{name, value}]
+        conn = HTTP.call(%{conn | req_headers: conn.req_headers ++ headers}, o)
+
+        assert conn.status == 400, name
+        assert Jason.decode!(conn.resp_body)["error"]["message"] =~ "more than one line", name
+      end
+
+      refute_received :hook_ran
+      refute_received {:dispatched, _}
+    end
+
+    # An integer in a header has one spelling, the decimal string the specification has a
+    # client write (`42`, `-7`). Until 1.0.2 `42.0` and `42.000` were served for the body's
+    # 42 as well, and each was a string of its own to a hook: a rule on `["42"]` was passed
+    # by `42.0`. The candidate for 1.0.2 put them in decimal before the hook ran, which took
+    # the tool's schema, so the host's catalog was called for a request nobody had
+    # authorized yet. Now the hook reads what was sent, and what is served is one spelling.
+    test "an integer parameter has one header spelling, and no other is served" do
+      parent = self()
+
+      o =
+        opts(
+          dispatch: fn n, a, _o ->
+            send(parent, {:dispatched, n})
+            {:ok, a}
+          end
+        )
+
+      for spelling <- ["42.0", "42.000", "042", "+42", "4.2e1", sentinel("42.0")] do
+        headers = call_headers([{"mcp-param-maxrows", spelling}])
+        conn = post(call_body(%{"max_rows" => 42}), headers, o)
+        assert conn.status == 400, spelling
+        assert body!(conn)["error"]["code"] == -32_020, spelling
+      end
+
+      for spelling <- ["-0", "-0.00", "0.0"] do
+        headers = call_headers([{"mcp-param-maxrows", spelling}])
+        assert post(call_body(%{"max_rows" => 0}), headers, o).status == 400, spelling
+      end
+
+      refute_received {:dispatched, _}
+
+      for {sent, value} <- [{"42", 42}, {sentinel("42"), 42}, {"-7", -7}, {"0", 0}] do
+        headers = call_headers([{"mcp-param-maxrows", sent}])
+        read_as = Integer.to_string(value)
+
+        assert {200, [read_as], [read_as]} ==
+                 seen(headers, %{"max_rows" => value}, "mcp-param-maxrows"),
+               sent
+      end
+    end
+
+    # What the tool's schema says is asked of the host's catalog, and the hook is what
+    # decides whether this caller may ask anything.
+    test "the host's catalog is not called before the hook has answered" do
+      parent = self()
+
+      defmodule CountedCatalog do
+        def capabilities do
+          send(:persistent_term.get({__MODULE__, :parent}), :catalog_called)
+
+          schema = %{
+            "type" => "object",
+            "properties" => %{"n" => %{"type" => "integer", "x-mcp-header" => "N"}}
+          }
+
+          %{
+            tools: [
+              %BeamMCP.ToolSpec{
+                name: :echo,
+                command_class: :observe,
+                mode: :read_only,
+                description: "Echo.",
+                input_schema: schema
+              }
+            ],
+            resources: [],
+            prompts: []
+          }
+        end
+      end
+
+      :persistent_term.put({CountedCatalog, :parent}, parent)
+      on_exit(fn -> :persistent_term.erase({CountedCatalog, :parent}) end)
+
+      o = opts(catalog: CountedCatalog, authorize: fn _c -> {:error, :denied} end)
+
+      for value <- ["1", "1.0", "-0", String.duplicate("7", 100_000) <> ".0"] do
+        headers = call_headers([{"mcp-param-n", value}])
+        assert post(call_body(%{"n" => 1}), headers, o).status == 403
+      end
+
+      refute_received :catalog_called
+    end
+
+    # Bytes that are not UTF-8 in an `Mcp-*` value were handed to the hook as sent and refused
+    # afterwards; a hook that compared, logged or encoded them had to think about bytes that
+    # are no value of the header at all.
+    test "an Mcp header value that is not UTF-8 is refused before either hook runs" do
+      parent = self()
+
+      o =
+        opts(
+          authorize: fn _c ->
+            send(parent, :hook_ran)
             :ok
           end
         )
 
-      conn =
-        :post
-        |> conn("/mcp", Jason.encode!(call_body(%{})))
-        |> put_req_header("content-type", "application/json")
-        |> put_req_header(@hdr, @modern)
-        |> put_req_header("mcp-method", "tools/call")
+      for name <- ["mcp-name", "mcp-method", "mcp-param-region", @hdr, "mcp-session-id"] do
+        headers =
+          [{name, <<"ec", 0xFF, "ho">>} | List.keydelete(call_headers([]), name, 0)] ++
+            [{"content-type", "application/json"}]
 
-      conn = %{
-        conn
-        | req_headers:
-            conn.req_headers ++ [{"mcp-name", sentinel("echo")}, {"mcp-name", sentinel("echo")}]
-      }
+        conn = conn(:post, "/mcp", Jason.encode!(call_body(%{})))
+        conn = HTTP.call(%{conn | req_headers: headers}, o)
 
-      assert HTTP.call(conn, o).status == 200
-      assert_received {:names, ["echo", "echo"]}
+        assert conn.status == 400, name
+        assert Jason.decode!(conn.resp_body)["error"]["message"] =~ "not valid UTF-8", name
+      end
+
+      refute_received :hook_ran
     end
 
-    test "a value that does not decode is handed over as it came, and no other header is decoded" do
+    # The rule read the value as sent. `=?base64?/w==?=` is ASCII as sent and is the byte
+    # 0xFF once decoded, which is what the pages tell a hook to do with it: the hook was
+    # handed a value that is no text, the body was read, and the request refused after
+    # both, where the same byte sent raw was refused before either.
+    test "an encoded Mcp header value that is not UTF-8 once decoded is refused before either hook runs" do
+      parent = self()
+
+      o =
+        opts(
+          authorize: fn _c ->
+            send(parent, :hook_ran)
+            :ok
+          end
+        )
+
+      for name <- ["mcp-name", "mcp-param-region"],
+          bytes <- [<<0xFF>>, <<"ec", 0xFF, "ho">>, <<0xC0, 0xAF>>, <<0xED, 0xA0, 0x80>>] do
+        value = "=?base64?" <> Base.encode64(bytes) <> "?="
+
+        headers =
+          [{name, value} | List.keydelete(call_headers([]), name, 0)] ++
+            [{"content-type", "application/json"}]
+
+        conn = conn(:post, "/mcp", Jason.encode!(call_body(%{})))
+        conn = HTTP.call(%{conn | req_headers: headers}, o)
+
+        assert conn.status == 400, "#{name} #{inspect(bytes)}"
+        assert Jason.decode!(conn.resp_body)["error"]["message"] =~ "not valid UTF-8", name
+        assert Jason.decode!(conn.resp_body)["id"] == nil
+      end
+
+      refute_received :hook_ran
+
+      # Text that happens to be encoded is served as it was.
+      value = "=?base64?" <> Base.encode64("zürich") <> "?="
+      headers = call_headers([{"mcp-param-region", value}])
+      assert post(call_body(%{"region" => "zürich"}), headers, o).status == 200
+      assert_received :hook_ran
+    end
+
+    test "a string parameter that looks like a number is handed over as the string it is" do
+      for value <- ["42.0", "-0", "7.00"] do
+        headers = call_headers([{"mcp-param-region", value}])
+        assert {200, [value], [value]} == seen(headers, %{"region" => value}, "mcp-param-region")
+      end
+    end
+
+    # A value that cannot be a plain header value reached the hooks raw when the client sent
+    # it raw and encoded when the client encoded it: two strings again.
+    test "a value that cannot be a plain header value is handed over encoded, however it was sent" do
+      for value <- ["zürich", "日本", "tab\there"] do
+        expected = [sentinel(value)]
+
+        for sent <- [value, sentinel(value)] do
+          headers = call_headers([{"mcp-param-region", sent}])
+
+          assert {200, expected, expected} ==
+                   seen(headers, %{"region" => value}, "mcp-param-region"),
+                 inspect(sent)
+        end
+      end
+    end
+
+    test "a value that does not decode is text, in text's one spelling, and no other header is decoded" do
       # Base64 with non-canonical trailing bits, and bytes that are not Base64: neither is a
       # second spelling of anything, so each is compared with the body as the text it is.
-      for raw <- [
-            "=?base64?ZWNobx==?=",
-            "=?base64?!!!?=",
-            "=?base64?ZWNobw==",
-            "=?BASE64?ZWNobw==?="
+      # Text shaped like the encoding cannot be a plain header value, so the hooks read it
+      # encoded, as they read it from a client that encoded it; the other two are plain.
+      for {raw, read_as} <- [
+            {"=?base64?ZWNobx==?=", sentinel("=?base64?ZWNobx==?=")},
+            {"=?base64?!!!?=", sentinel("=?base64?!!!?=")},
+            {"=?base64?ZWNobw==", sentinel("=?base64?ZWNobw==")},
+            {"=?BASE64?ZWNobw==?=", "=?BASE64?ZWNobw==?="}
           ] do
         headers = [{@hdr, @modern}, {"mcp-method", "tools/call"}, {"mcp-name", raw}]
-        assert {400, [raw], [raw]} == seen(headers, %{}, "mcp-name"), raw
+        assert {400, [read_as], [read_as]} == seen(headers, %{}, "mcp-name"), raw
+
+        # The same text as a parameter's value is served, read the same from both sendings.
+        for sent <- [raw, sentinel(raw)] do
+          headers = call_headers([{"mcp-param-region", sent}])
+
+          assert {200, [read_as], [read_as]} ==
+                   seen(headers, %{"region" => raw}, "mcp-param-region"),
+                 sent
+        end
       end
 
       # Mcp-Method takes no encoding: the hook reads what was sent, and the request is refused.
@@ -1280,13 +1495,13 @@ defmodule BeamMCP.Transport.HTTPTest do
       assert post(body, call_headers([{"mcp-param-region", "eu-west1"}])).status == 400
     end
 
-    test "an integer parameter is compared numerically, not as a string" do
-      # "Servers SHOULD compare the header value and the body value numerically rather than as
-      # strings (e.g. 42.0 and 42 are considered equal)."
+    test "an integer parameter's header is the integer's decimal string" do
+      # Value Encoding: "integer: Convert to decimal string representation (e.g., 42, -7)".
+      # The header is held to that one spelling (see "one spelling for the hooks").
       body = call_body(%{"max_rows" => 42})
 
       assert post(body, call_headers([{"mcp-param-maxrows", "42"}])).status == 200
-      assert post(body, call_headers([{"mcp-param-maxrows", "42.0"}])).status == 200
+      assert post(body, call_headers([{"mcp-param-maxrows", "42.0"}])).status == 400
       assert post(body, call_headers([{"mcp-param-maxrows", "43"}])).status == 400
       assert post(body, call_headers([{"mcp-param-maxrows", "forty-two"}])).status == 400
     end
@@ -1332,11 +1547,12 @@ defmodule BeamMCP.Transport.HTTPTest do
     end
   end
 
-  describe "the protocol-version header has two comparisons and both read every value" do
+  describe "the protocol-version header is one line, and a second is refused whatever it says" do
+    # Until 1.0.2 every line was compared (a first-value-only read had survived a suite once),
+    # and a second line naming an unsupported version was refused for the version. A header
+    # on two lines is now refused for being on two lines, before `authorize/1` and before
+    # either comparison, so no hop and no hook is left to pick a line.
     test "a second, unsupported version is refused on a body carrying no _meta" do
-      # The mutation table claimed one mutant per header read and had one per header NAME. This
-      # branch -- the only version check that runs when the body has no `_meta` -- was pinned by
-      # nothing, and a first-value-only mutant survived the whole suite.
       body = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"}
 
       conn =
@@ -1347,20 +1563,32 @@ defmodule BeamMCP.Transport.HTTPTest do
         ])
 
       assert conn.status == 400
-      assert body!(conn)["error"]["code"] == -32_022
+      assert body!(conn)["error"]["code"] == -32_020
+
+      assert body!(conn)["error"]["message"] =~
+               "mcp-protocol-version header is sent on more than one line"
     end
 
-    test "the unsupported-version payload reports what was refused, not what was sent first" do
-      # `requested` was `List.first(values)`, so with two headers the server could name a
-      # version that appears in its own `supported` list -- a payload contradicting itself.
+    test "the refusal names no version: neither line is taken for the one that was meant" do
       body = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"}
 
-      conn =
-        post_dup(body, [{@hdr, @modern}, {@hdr, "1999-01-01"}, {"mcp-method", "tools/list"}])
+      for lines <- [[@modern, "1999-01-01"], ["1999-01-01", @modern], [@modern, @modern]] do
+        headers = Enum.map(lines, &{@hdr, &1}) ++ [{"mcp-method", "tools/list"}]
+        conn = post_dup(body, headers)
 
-      data = body!(conn)["error"]["data"]
-      assert data["requested"] == "1999-01-01"
-      refute data["requested"] == @modern
+        assert conn.status == 400
+        refute Map.has_key?(body!(conn)["error"], "data")
+        refute conn.resp_body =~ "1999-01-01"
+      end
+    end
+
+    test "one line naming an unsupported version is refused for the version, and says which" do
+      body = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"}
+      conn = post_dup(body, [{@hdr, "1999-01-01"}, {"mcp-method", "tools/list"}])
+
+      assert conn.status == 400
+      assert body!(conn)["error"]["code"] == -32_022
+      assert body!(conn)["error"]["data"]["requested"] == "1999-01-01"
     end
   end
 
@@ -2061,7 +2289,8 @@ defmodule BeamMCP.Transport.HTTPTest do
       # The bytes are NOT reflected: that is the whole defect, not an incidental detail.
       refute conn.resp_body =~ "\xff"
       refute Map.has_key?(body!(conn)["error"], "data")
-      assert body!(conn)["id"] == 4243
+      # From 1.0.2 it is refused before the hooks and so before the body is read: no id.
+      assert body!(conn)["id"] == nil
     end
 
     test "the refusal covers every header the transport reads, not just the version header" do
@@ -2122,8 +2351,8 @@ defmodule BeamMCP.Transport.HTTPTest do
     # numerically rather than as strings (e.g., `42.0` and `42` are considered equal)" -- was
     # implemented as `Float.parse(header) == body * 1.0`. Erlang integers are arbitrary
     # precision and floats are not, so that expression is neither total nor injective. Both
-    # halves are pinned here, and so is the allowance that motivated the float in the first
-    # place, because a fix that refuses `42.0` trades one defect for another.
+    # halves are pinned here. From 1.0.2 the comparison is of the integer's decimal string,
+    # the spelling the specification has a client write, which is total and exact too.
 
     test "a body integer beyond the float range is refused, not crashed into a 500" do
       # `body * 1.0` raises ArithmeticError above ~1.8e308, which JSON expresses in 310
@@ -2167,16 +2396,16 @@ defmodule BeamMCP.Transport.HTTPTest do
       refute_receive {:dispatched, _, _}, 50
     end
 
-    test "the spec's 42.0 and 42 allowance still holds" do
-      # The reason the float path was written. A fix that compares strings, or that refuses any
-      # header carrying a decimal point, regresses this -- so it is pinned alongside the two
-      # defects rather than left to be rediscovered.
+    test "the header of an integer is its decimal string, and 42.0 is not" do
+      # Until 1.0.2 `42.0` and `42.000` were served for the body's 42 (the SHOULD above). A
+      # value then had as many header spellings as zeros, and the hook that decides on the
+      # header could not be handed one without the tool's schema. A client that follows
+      # Value Encoding writes `42`.
       body = call_body(%{"max_rows" => 42})
 
-      assert post(body, call_headers([{"mcp-param-maxrows", "42.0"}])).status == 200
       assert post(body, call_headers([{"mcp-param-maxrows", "42"}])).status == 200
-      # Any run of zeros: the README tells a hop in front that these are one value here.
-      assert post(body, call_headers([{"mcp-param-maxrows", "42.000"}])).status == 200
+      assert post(body, call_headers([{"mcp-param-maxrows", "42.0"}])).status == 400
+      assert post(body, call_headers([{"mcp-param-maxrows", "42.000"}])).status == 400
     end
 
     test "a header that is not a numeric literal does not match an integer body value" do
@@ -2347,6 +2576,19 @@ defmodule BeamMCP.Transport.HTTPTest do
 
       assert post(body, call_headers([{"mcp-param-loose", "v"}]), o).status == 200
       assert post(body, call_headers([{"mcp-param-loose", "other"}]), o).status == 400
+
+      # An integer sent for it has one header spelling, the decimal one, as an integer has
+      # for a parameter declared `integer`.
+      number = call_body(%{"loose" => 42})
+      assert post(number, call_headers([{"mcp-param-loose", "42"}]), o).status == 200
+
+      for spelling <- ["42.0", "42.00", "042", "+42"] do
+        assert post(number, call_headers([{"mcp-param-loose", spelling}]), o).status == 400
+      end
+
+      zero = call_body(%{"loose" => 0})
+      assert post(zero, call_headers([{"mcp-param-loose", "0"}]), o).status == 200
+      assert post(zero, call_headers([{"mcp-param-loose", "-0"}]), o).status == 400
     end
   end
 
