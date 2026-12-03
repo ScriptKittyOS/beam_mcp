@@ -716,7 +716,9 @@ reader run from the repository. `docs/provenance.md`, which gives the reader's c
   all; and it asked for the first 30 attestations where the workflow asks for 100. The tag
   check is now a function, `release_commit`, that prints the commit only when the tag
   passes; every later block takes the commit from it in the same command; the SBOM block
-  is one chain; and the release signature block ends in a verdict. The release
+  is one chain, and tries each downloaded bundle by itself in turn (a first cut read the
+  first line alone and answered NOT VERIFIED for 0.13.0, whose newest SBOM attestation
+  was made by a manual run on a branch; measured); and the release signature block ends in a verdict. The release
   signature block also ran `tools/release_signature.exs`, and read `release-keys/`, as the
   working tree had them: in a clone on another branch, or a fork that carries the signed
   tags, the tag and the attestation passed on the genuine release and then an unchecked
