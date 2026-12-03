@@ -18,7 +18,8 @@
 # `-pa` with Elixir's ebin on both calls: without it dialyzer crashes in elixir_erl:debug_info
 # reading Elixir's own beams (measured in 010; the decoder was not on its path).
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 elixir_ebin=$(elixir -e 'IO.puts(:code.lib_dir(:elixir, :ebin))' 2>/dev/null)
 [ -d "$elixir_ebin" ] || { echo "dialyzer FAIL: cannot find Elixir's ebin"; exit 1; }
 # THE KEY IS THE EXACT VERSIONS, NOT THE PAIR. Dialyzer refuses a PLT written by another

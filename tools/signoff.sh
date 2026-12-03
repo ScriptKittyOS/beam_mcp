@@ -48,7 +48,8 @@
 # introduces this script, and including any concurrent branch that has not been reviewed yet.
 # That is a policy decision for the owner, not a side effect of adding a file.
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 
 die() { echo "SIGNOFF REFUSED -- $*" >&2; exit 1; }
 

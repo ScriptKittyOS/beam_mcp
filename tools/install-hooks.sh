@@ -31,7 +31,8 @@
 #     ./tools/install-hooks.sh --status     # installed? the same as the tracked ones?
 #     ./tools/install-hooks.sh --uninstall  # remove
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 
 HOOKS="pre-commit commit-msg"
 TERMS="beam_mcp-text_terms.sh"

@@ -16,9 +16,10 @@
 #
 #     tools/probe_mutate.sh
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 [ -z "$(git status --porcelain -- lib mix.exs)" ] || { echo "PROBE REFUSED: lib/ or mix.exs is dirty"; exit 2; }
-M=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-mutants.XXXXXX"); trap 'rm -rf "$M"' EXIT
+M=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-mutants.XXXXXX") || { echo "PROBE NOT MEASURED: no scratch directory could be made" >&2; exit 2; }; trap 'rm -rf "$M"' EXIT
 cat > "$M/Mck.py" <<'PY'
 import io, sys
 p = sys.argv[1]; s = io.open(p, encoding="utf-8").read()

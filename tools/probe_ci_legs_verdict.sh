@@ -10,7 +10,7 @@
 #     tools/probe_ci_legs_verdict.sh
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-legs.XXXXXX"); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-legs.XXXXXX") || { echo "PROBE NOT MEASURED: no scratch directory could be made" >&2; exit 2; }; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 # The fake gh: prints the JSON page named by a counter file, advancing one per call, holding
 # the last. It ignores --jq and applies the real jq filter itself, so the script's filter is

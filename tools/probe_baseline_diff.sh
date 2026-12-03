@@ -10,7 +10,7 @@
 #     tools/probe_baseline_diff.sh
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-baseline.XXXXXX"); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d "${TMPDIR:-/tmp}/beam_mcp-probe-baseline.XXXXXX") || { echo "PROBE NOT MEASURED: no scratch directory could be made" >&2; exit 2; }; trap 'rm -rf "$work"' EXIT
 cp "$here/docs/public-api.txt" "$work/base.txt"
 cp "$here/CHANGELOG.md" "$work/changelog.md"
 released=$(grep -oE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' "$work/changelog.md" | head -1 | tr -d '#[] ')

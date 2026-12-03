@@ -25,11 +25,12 @@
 #
 # Environment: PORT (default 4321), OUT (results directory, default a temp dir).
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 
 SUITE="@modelcontextprotocol/conformance@0.2.0-alpha.11"
 PORT="${PORT:-4321}"
-OUT="${OUT:-$(mktemp -d)}"
+[ -n "${OUT:-}" ] || OUT=$(mktemp -d) || { echo "conformance: no output directory could be made" >&2; exit 2; }
 mkdir -p "$OUT"
 REVISIONS="2026-07-28 2025-11-25"
 # The claimed surface, by scenario name: server/discover and the stateless rules, tools/list,
