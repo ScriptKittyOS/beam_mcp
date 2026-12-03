@@ -961,11 +961,15 @@ defmodule BeamMCP.Server do
     }
   end
 
+  # The text is the payload's JSON, serialised, as the specification asks of a result that
+  # carries structured content. Until 1.0.2 it came from the pretty printer, which puts
+  # every array item on a line of its own behind two spaces a level: a tool that returned
+  # what it was sent returned an array nested 58 deep at about 60 times its size.
   defp tool_success(payload) do
     encoded = to_json_value(payload)
 
     %{
-      "content" => [%{"type" => "text", "text" => BeamMCP.JSON.encode!(encoded, pretty: true)}],
+      "content" => [%{"type" => "text", "text" => BeamMCP.JSON.encode!(encoded)}],
       "structuredContent" => encoded,
       "isError" => false
     }

@@ -110,7 +110,7 @@ defmodule BeamMCP.WireBytesTest do
     conn = post("tools/call", %{"name" => "wide", "arguments" => args}, [{"mcp-name", "wide"}])
 
     assert sha256(conn) ==
-             "56a91eda35dd156e4f3367cf909ad14bb47867bb157d73f84362f5047f019795"
+             "7dca51a2528f49cced3aa64b7ef651842e0eb37ce7da57ea13a185462a596afc"
   end
 
   # A refusal is bytes on the wire too: which property it names, and in which order it lists

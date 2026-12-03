@@ -7,8 +7,8 @@ defmodule BeamMCP.Transport.Stdio do
 
   This is the transport an MCP client launches as a child process, and `run/1` is the whole of
   its public surface. It reads one JSON message per line, hands it to the server module (the
-  `:server` option, `BeamMCP.Server` by default), and writes the response as one line. A message that cannot be decoded is answered `-32700` and the
-  loop continues; end of input ends it.
+  `:server` option, `BeamMCP.Server` by default), and writes the response as one line. End of
+  input ends the loop.
 
   Responses are always newline-delimited. A request may arrive under the older `Content-Length`
   framing and is read, because a client that speaks it is not wrong to try, but nothing is
@@ -17,21 +17,78 @@ defmodule BeamMCP.Transport.Stdio do
   ## Two ways of framing, and what ends the reading
 
   The reader is in one of two modes. In line mode every line is one message, which is the
-  framing MCP specifies. A line that begins `Content-Length:` (in any case) puts it in length
-  mode for one frame: header lines to an empty line, then the stated number of bytes. In length
-  mode the reader places every byte or it stops. A frame it can place and will not serve (a
-  length over the bound, a header line over the bound) is answered, skipped to its last byte,
-  and the loop goes on. A block it cannot place ends the loop: it is answered once, one line is
-  written to standard error, `run/1` returns `:ok`, and no more of standard input is read.
-  These are a length that is not plain decimal digits (a sign, a leading zero, any other
-  character, more than 18 digits), a second `Content-Length`, a header line that is not a
-  name, a colon and a value, and a block not ended by a line that is empty. On OTP 27 a frame
-  holding a character from U+0080 to U+00FF ends the loop too: that release hands the reader
-  characters, and for those it cannot tell one byte from two. Until 1.0.2 the reader went on
-  after such a block, by lines, and a request inside the frame was served.
+  framing MCP specifies. A line that begins `Content-Length:` (in any case) at its first byte
+  puts it in length mode for one frame: header lines to an empty line, then the stated number
+  of bytes.
+
+  One rule holds in both, from 1.0.2: **the reader places every byte, or it stops.** What it
+  cannot place is answered once, one line is written to standard error, the rest of standard
+  input is read and dropped to its end, and `run/1` returns `:ok`. Nothing after that point
+  is served by this run, and when it returns nothing is left for another. The stop lasts as
+  long as the run does: it is this process, reading to the end of input, that keeps what
+  follows from a reader, and nothing is kept anywhere else. A host that ends a stopped run
+  before the input has ended and starts another on the same input has that one read on,
+  from wherever the first had got to. A server ends an HTTP
+  connection after a request it could not frame for the same reason: what one reader could
+  not read, a reader in front of it (a filter, an audit proxy) may have read as something,
+  and whatever follows would be framed by a guess.
+
+  In line mode these end the reading:
+
+    * a line that is not JSON, whatever it holds (a length named in another spelling, with
+      anything in front of the name, is one such line and needs no rule of its own);
+    * a line the decoder refuses part-way: nested too deep, a repeated key, a number too long;
+    * a line over #{1_048_576} bytes, since what it held past the bound went unread;
+    * a carriage return anywhere in a line but directly before its line feed, since that is
+      where another reader ends the line;
+    * a line the input ends inside. A reader that waits for the line feed never held it.
+
+  A line ends at a line feed and nowhere else. U+0085, U+2028 and U+2029 unescaped inside a
+  string are text, as JSON has them (it forbids a string the characters under U+0020, the
+  carriage return among them, and no others), and a line holding one is one message here, as
+  it is to a reader that splits at the line feed: the SDKs' readers, Node's `readline`,
+  Java's `BufferedReader.readLine`, Python's iteration over a text stream. Java's
+  `Scanner.nextLine` and Python's `str.splitlines` end a line at each of the three (all
+  measured, 2026-12-03) and read such a message as pieces that are no message. A filter in
+  front must split at the line feed alone; this reader does not refuse a string for a
+  character JSON allows it.
+
+  A line that is JSON and is not an object (a number, an array, a string) is one whole message:
+  it is answered `-32600`, and the next line is read. An object goes to the
+  server, which answers a request and writes nothing for a notification or for a client's own
+  response. An empty line is skipped.
+
+  In length mode a header line ends at a carriage return and a line feed, and so does the
+  empty line that ends the block, as the base protocol writes it. These end the reading: a
+  length that is not plain decimal digits with at most spaces or tabs around them (a sign, a
+  leading zero, any other character, more than 18 digits), a second `Content-Length`, a header line that is not a name, a colon and a
+  value, a line in the block that ends at a line feed alone or holds another carriage return,
+  and a block or a body the input ends inside. On OTP 27 a frame holding a character from
+  U+0080 to U+00FF ends it too: that release hands the reader characters, and for those it
+  cannot tell one byte from two. A frame the reader can place and will not serve (a length
+  over the bound, a header line over the bound, a body that is not JSON) is answered, skipped
+  to its last byte, and the loop goes on.
+
+  Until 1.0.2 the reader went on, by lines, after a line or a block it could not place, and
+  a request behind it was served; a line feed alone ended a header line; and a last line with
+  no line feed was served.
 
   A filter that stands in front of this transport has to frame the way it does, in both modes.
-  One that reads lines only does not see a request that arrives in a `Content-Length` frame.
+  One that reads lines only does not see a request that arrives in a `Content-Length` frame,
+  and one that reads frames only takes a line for a header.
+
+  On OTP 27, in line mode, the bytes are not all this reader sees. That release's device
+  hands over characters, and when a line holds a byte that is not UTF-8 it hands over each
+  byte as the Latin-1 character of the same number: the bytes `63 61 66 e9` arrive as `café`
+  and are served as that (measured on erts 15.2.7.15). A valid line with `é` in it arrives
+  the same way, so the reader cannot refuse the one without refusing the other. And from
+  that byte on the device reads the rest of the input as Latin-1: a valid `é` on a later
+  line arrives as the two characters `Ã©` and is served as those (measured: of three lines
+  the second held the byte `e9`, and the third, valid, was answered with `cafÃ©` for
+  `café`). On that release a filter in front must refuse a line that is not UTF-8, which
+  also keeps the device from changing, or compare names after reading them as this reader
+  does. OTP 28 and later hand over bytes, and a line that is not
+  UTF-8 is refused there.
 
   Whoever can write to this transport already has the host's privileges, which is why the
   package does not authenticate here and `BeamMCP.Transport.HTTP` requires an `:authorize`
@@ -85,6 +142,7 @@ defmodule BeamMCP.Transport.Stdio do
   def run(opts \\ []) do
     {server, server_opts} = Keyword.pop(opts, :server, Server)
     validate_server!(server)
+
     byte_exact!()
     loop(server, server.new(server_opts))
   end
@@ -102,7 +160,8 @@ defmodule BeamMCP.Transport.Stdio do
   #   * OTP 27: the device decodes UTF-8 into characters whatever its mode says, so latin1 mode
   #     does not help there (CI's floor leg, measured). It is put in unicode mode and read as
   #     characters, whose UTF-8 is exactly the bytes sent. The one difference: a byte that is
-  #     not UTF-8 reaches the decoder as its latin1 reading instead of being refused.
+  #     not UTF-8 reaches the decoder as its latin1 reading instead of being refused, and so
+  #     does every byte after it, to the end of the input (measured over a pipe).
   #
   # A device that refuses the mode is refused before the first read, not served wrongly.
   @mode_key {__MODULE__, :mode}
@@ -214,64 +273,100 @@ defmodule BeamMCP.Transport.Stdio do
       :eof ->
         :ok
 
-      # An id is a string or an integer (the rule and its reasons are on the core's first
-      # clause for a message). Refused here as well, so that no path of this loop, the
-      # fault path below included, answers with a value that is not an id.
-      {:ok, %{"id" => id}} when not (is_binary(id) or is_integer(id)) ->
-        write_message(error(nil, -32_600, "Invalid Request: id must be a string or an integer"))
-        loop(server, state)
-
-      {:ok, %{} = message} ->
-        {next_state, response} = answer(server, state, message)
-
-        cond do
-          response ->
-            write_message(response)
-
-          # A REQUEST IS ANSWERED. A message with an id and a method is one. The core
-          # answers every request; a module passed as `:server` that returns none for one
-          # has a fault, and its client is told so rather than left waiting on a line that
-          # is not coming. A notification, and a client's own response, get no line.
-          is_map_key(message, "id") and is_map_key(message, "method") ->
-            report(
-              "#{inspect(server)}.handle_message/2 returned no response to a request; " <>
-                "it is answered -32603"
-            )
-
-            write_message(error(message["id"], -32_603, "Internal error"))
-
-          true ->
-            :ok
+      {:ok, message} ->
+        case serve(server, state, message) do
+          {:cont, next_state} -> loop(server, next_state)
+          :stop -> :ok
         end
 
-        if server.shutdown?(next_state) do
-          :ok
-        else
-          loop(server, next_state)
-        end
-
-      {:ok, other} ->
-        write_message(
-          error(nil, -32_600, "Expected a JSON object, got #{BeamMCP.JSON.type_of(other)}")
-        )
-
-        loop(server, state)
-
+      # A frame this reader placed to its last byte and will not serve.
       {:error, reason} ->
         write_message(refusal(reason))
         loop(server, state)
 
-      # A frame whose end this reader cannot place. It is answered, and nothing after it is
-      # read: any next read would frame the rest by a guess.
+      # Something this reader cannot place. It is answered, and nothing after it is served:
+      # any next read would frame the rest by a guess. The stop is the input's, not the
+      # call's. `run/1` returns `:ok` here as it does at the end of input, and a host may run
+      # it again (a supervisor restarting its child), from any process, under any group
+      # leader in front of the same input; so the rest is read to its end and dropped, and
+      # a later run finds nothing. (The 1.0.2 candidate kept a mark per group leader instead:
+      # a run under another one did not find it, and it stayed for the node's life.)
       {:halt, reason} ->
-        write_message(refusal(reason))
+        write_message(stopped(refusal(reason)))
 
         report(
-          "a Content-Length frame could not be placed (#{reason}); no more of standard input is read"
+          "standard input could not be framed (#{cause(reason)}); " <>
+            "the rest of standard input is read and dropped"
         )
 
+        drop_rest()
+    end
+  end
+
+  defp stopped(%{"error" => %{"message" => message} = error} = answer),
+    do: %{answer | "error" => %{error | "message" => message <> "; reading stops here"}}
+
+  # A name for standard error, never a value: a decoder's reason can hold the client's bytes.
+  defp cause(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp cause({name, _}) when is_atom(name), do: Atom.to_string(name)
+  defp cause({name, _, _}) when is_atom(name), do: Atom.to_string(name)
+
+  @drop_chunk 65_536
+
+  # A read that fails ends it as the end of input does: the device has no more to give.
+  defp drop_rest do
+    read =
+      case mode() do
+        :bytes -> IO.binread(:stdio, @drop_chunk)
+        :chars -> IO.read(:stdio, @drop_chunk)
+      end
+
+    if is_binary(read), do: drop_rest(), else: :ok
+  end
+
+  # One decoded message: what is written for it, and `{:cont, state}` to read the next or
+  # `:stop`.
+  #
+  # An id is a string or an integer (the rule and its reasons are on the core's first clause
+  # for a message). Refused here as well, so that no path of this loop, the fault path below
+  # included, answers with a value that is not an id.
+  defp serve(_server, state, %{"id" => id}) when not (is_binary(id) or is_integer(id)) do
+    write_message(error(nil, -32_600, "Invalid Request: id must be a string or an integer"))
+    {:cont, state}
+  end
+
+  defp serve(server, state, %{} = message) do
+    {next_state, response} = answer(server, state, message)
+
+    cond do
+      response ->
+        write_message(response)
+
+      # A REQUEST IS ANSWERED. A message with an id and a method is one. The core answers
+      # every request; a module passed as `:server` that returns none for one has a fault,
+      # and its client is told so rather than left waiting on a line that is not coming. A
+      # notification, and a client's own response, get no line.
+      is_map_key(message, "id") and is_map_key(message, "method") ->
+        report(
+          "#{inspect(server)}.handle_message/2 returned no response to a request; " <>
+            "it is answered -32603"
+        )
+
+        write_message(error(message["id"], -32_603, "Internal error"))
+
+      true ->
         :ok
     end
+
+    if server.shutdown?(next_state), do: :stop, else: {:cont, next_state}
+  end
+
+  defp serve(_server, state, other) do
+    write_message(
+      error(nil, -32_600, "Expected a JSON object, got #{BeamMCP.JSON.type_of(other)}")
+    )
+
+    {:cont, state}
   end
 
   # A host fault -- the catalog, the dispatch function or a hook raising, throwing or exiting
@@ -309,18 +404,25 @@ defmodule BeamMCP.Transport.Stdio do
     do: error(nil, -32_600, "Request frame exceeds #{@max_body_bytes} bytes")
 
   defp refusal(:repeated_content_length),
-    do: error(nil, -32_600, "Request frame states Content-Length twice; reading stops here")
+    do: error(nil, -32_600, "Request frame states Content-Length twice")
+
+  defp refusal(:truncated_frame),
+    do: error(nil, -32_600, "Request frame ended before its stated length")
+
+  defp refusal(:truncated_line),
+    do: error(nil, -32_600, "Request line ended before its line feed")
+
+  defp refusal(:carriage_return),
+    do: error(nil, -32_600, "Request line holds a carriage return that does not end it")
 
   defp refusal(:uncounted_frame),
-    do:
-      error(
-        nil,
-        -32_600,
-        "Request frame could not be counted in bytes on this runtime; reading stops here"
-      )
+    do: error(nil, -32_600, "Request frame could not be counted in bytes on this runtime")
+
+  defp refusal(:read_failed),
+    do: error(nil, -32_603, "Standard input could not be read")
 
   defp refusal(reason) when reason in [:invalid_content_length, :invalid_frame_header],
-    do: error(nil, -32_700, "Parse error: #{reason}; reading stops here")
+    do: error(nil, -32_700, "Parse error: #{reason}")
 
   defp refusal(_decode_error), do: error(nil, -32_700, "Parse error: body is not valid JSON")
 
@@ -336,68 +438,115 @@ defmodule BeamMCP.Transport.Stdio do
   # MCP client could complete a handshake. Content-Length is still accepted on read so
   # existing callers keep working, but responses are always newline-delimited.
   defp read_message do
-    case read_line_bounded() do
-      :eof ->
-        :eof
-
-      {:error, reason} ->
-        {:error, reason}
-
-      # An over-long line is refused and the loop goes on, unless it began a length frame:
-      # then its length went unread with the rest of it.
-      {:too_long, head} ->
-        if content_length_header?(head),
-          do: {:halt, :invalid_content_length},
-          else: {:error, :frame_too_large}
-
-      {:ok_line, line} ->
-        trimmed = String.trim_trailing(line, "\r")
-
-        cond do
-          trimmed == "" -> read_message()
-          content_length_header?(trimmed) -> read_legacy_framed(trimmed)
-          true -> decode(trimmed)
-        end
+    case read_line() do
+      :eof -> :eof
+      {:error, _reason} -> {:halt, :read_failed}
+      {:line, line, :lf} -> message_in(line)
+      {:line, _line, :eof} -> {:halt, :truncated_line}
+      {:too_long, %{head: head}} -> {:halt, over_long(head)}
     end
   end
 
-  # Reads one newline-terminated line, refusing to allocate past @max_line_bytes. The cap has
-  # to bound the read, not merely inspect its result. The line is built as one binary -- the
-  # runtime's append optimisation keeps that near a byte per byte -- where a list of one-byte
-  # binaries cost the loop ~40 bytes of heap per byte of line (a review lane measured 46-67
-  # MiB for a 1 MiB line).
+  # What a line held past the bound went unread: a length, a carriage return and a second
+  # line, anything. If it began a frame, its length is what went unread.
+  defp over_long(head),
+    do: if(content_length_header?(head), do: :invalid_content_length, else: :frame_too_large)
+
+  # A line ends at its line feed, with one carriage return before it or none. Until 1.0.2
+  # any number of them was trimmed, and one inside a line was the JSON white space it is: a
+  # reader that ends a line at a carriage return (many do) read two lines, or a second
+  # length, from the bytes this one read as one.
+  #
+  # A line that is not a message ends the reading. Through 1.0.1 it was answered and the next
+  # line read, and a line some reader takes for a header (`Content-Length : 47`, the name
+  # with a space in front) had the frame's body served line by line. The 1.0.2 candidate
+  # listed such spellings; a review found more (U+3000 in front, a megabyte in front), and a
+  # list has no last entry. So there is none: JSON, or the end.
+  defp message_in(line) do
+    cond do
+      line in ["", "\r"] -> read_message()
+      content_length_header?(line) -> read_legacy_framed(line)
+      bare_carriage_return?(line) -> {:halt, :carriage_return}
+      true -> line |> without_line_end() |> decode() |> or_halt()
+    end
+  end
+
+  defp or_halt({:error, reason}), do: {:halt, reason}
+  defp or_halt(decoded), do: decoded
+
+  defp without_line_end(line) do
+    if String.ends_with?(line, "\r"),
+      do: binary_part(line, 0, byte_size(line) - 1),
+      else: line
+  end
+
+  # A carriage return anywhere but at the end of the line.
+  defp bare_carriage_return?(line) do
+    case :binary.match(line, "\r") do
+      :nomatch -> false
+      {at, 1} -> at != byte_size(line) - 1
+    end
+  end
+
+  # Reads one line, refusing to allocate past @max_line_bytes. The cap has to bound the read,
+  # not merely inspect its result. The line is built as one binary -- the runtime's append
+  # optimisation keeps that near a byte per byte -- where a list of one-byte binaries cost
+  # the loop ~40 bytes of heap per byte of line (a review lane measured 46-67 MiB for a 1 MiB
+  # line).
+  #
+  # The answer says how the line ended, `:lf` or `:eof`, since a line the input ends inside
+  # is not a line. For one over the bound it is the line's first bytes, enough to tell what
+  # kind of line it was, how it ended, and where its carriage returns stood: `:none`, `:end`
+  # (one, directly before the line feed) or `:bare` (any other).
   @line_head_bytes 64
 
-  defp read_line_bounded(acc \\ <<>>)
+  defp read_line(acc \\ <<>>)
 
   # A line of exactly the bound is admitted; the byte past it is the refusal, so "exceeds"
   # is true of every line refused (until this change the boundary byte itself was refused).
-  # The caller is handed the line's first bytes, enough to tell what kind of line it refused.
-  defp read_line_bounded(acc) when byte_size(acc) > @max_line_bytes do
-    drain_line()
-    {:too_long, binary_part(acc, 0, @line_head_bytes)}
+  defp read_line(acc) when byte_size(acc) > @max_line_bytes do
+    {pending?, bare?} =
+      case :binary.match(acc, "\r") do
+        :nomatch -> {false, false}
+        {at, 1} when at == byte_size(acc) - 1 -> {true, false}
+        _earlier -> {false, true}
+      end
+
+    {ended, carriage_return} = drain_line(pending?, bare?)
+
+    {:too_long,
+     %{
+       head: binary_part(acc, 0, @line_head_bytes),
+       ended: ended,
+       carriage_return: carriage_return
+     }}
   end
 
-  defp read_line_bounded(acc) do
+  defp read_line(acc) do
     case read_unit() do
       :eof when acc == <<>> -> :eof
-      :eof -> {:ok_line, acc}
+      :eof -> {:line, acc, :eof}
       {:error, reason} -> {:error, reason}
-      "\n" -> {:ok_line, acc}
-      byte -> read_line_bounded(acc <> byte)
+      "\n" -> {:line, acc, :lf}
+      unit -> read_line(acc <> unit)
     end
   end
 
-  # The rest of an over-long line, read byte by byte to its newline (or EOF) and dropped:
-  # nothing of it is buffered, and nothing of it is read as the next frame.
-  defp drain_line do
+  # The rest of an over-long line, read unit by unit to its line feed (or the end of input)
+  # and dropped: nothing of it is buffered. `pending?` is a carriage return just read, which
+  # is the line's end if the line feed is next; `bare?` is one with anything after it.
+  defp drain_line(pending?, bare?) do
     case read_unit() do
-      :eof -> :ok
-      {:error, _} -> :ok
-      "\n" -> :ok
-      _ -> drain_line()
+      "\n" -> {:lf, carriage_returns(pending?, bare?)}
+      "\r" -> drain_line(true, bare? or pending?)
+      unit when is_binary(unit) -> drain_line(false, bare? or pending?)
+      _eof_or_error -> {:eof, carriage_returns(pending?, bare?)}
     end
   end
+
+  defp carriage_returns(_pending?, true), do: :bare
+  defp carriage_returns(true, false), do: :end
+  defp carriage_returns(false, false), do: :none
 
   defp decode(body), do: BeamMCP.JSON.decode(body)
 
@@ -427,37 +576,32 @@ defmodule BeamMCP.Transport.Stdio do
   # an over-long header after a refused length ended the header skip early, so headers were
   # counted as body and the body's tail was left on the pipe.
   #
-  # The block is always read to its empty line first. Then:
+  # A header line ends at CR LF and so does the empty line that ends the block, as the base
+  # protocol writes them. Until 1.0.2 a line feed alone ended either, and for
+  # `Content-Length: N`, LF, LF, N bytes, CR LF CR LF and a message, a reader that holds to
+  # CR LF took the N bytes for part of a header value and the message for the frame.
   #
-  #   * its length unread, a second length, or a header line that is no header: halt;
+  #   * the length unread, a second length, a header line that is no header, a line ended at
+  #     a line feed alone, the input ended inside the block: halt;
   #   * a header line over the line bound, or a length over the cap: the stated bytes are read
   #     and dropped in chunks, never buffered, the frame is refused by name, the loop goes on;
   #   * otherwise the stated bytes are the body.
   defp read_legacy_framed(first_line) do
-    <<_name::binary-size(@content_length_bytes), value::binary>> = first_line
-    length = declared_length(value)
-
-    case {rest_of_block(:exact), length} do
-      {:eof, _} ->
-        :eof
-
-      {:lost, _} ->
-        {:halt, :invalid_frame_header}
-
-      {:repeated, _} ->
-        {:halt, :repeated_content_length}
-
-      {_, :unreadable} ->
-        {:halt, :invalid_content_length}
-
-      {_, {:ok, length}} when length > @max_body_bytes ->
-        drain_frame(length, :declared_frame_too_large)
-
-      {:long_header, {:ok, length}} ->
-        drain_frame(length, :frame_too_large)
-
-      {:exact, {:ok, length}} ->
-        read_legacy_body(length)
+    with true <- String.ends_with?(first_line, "\r"),
+         <<_name::binary-size(@content_length_bytes), value::binary>> =
+           without_line_end(first_line),
+         {:ok, length} <- declared_length(value) do
+      case rest_of_block(:exact) do
+        :eof -> {:halt, :truncated_frame}
+        :lost -> {:halt, :invalid_frame_header}
+        :repeated -> {:halt, :repeated_content_length}
+        _placed when length > @max_body_bytes -> drain_frame(length, :declared_frame_too_large)
+        :long_header -> drain_frame(length, :frame_too_large)
+        :exact -> read_legacy_body(length)
+      end
+    else
+      false -> {:halt, :invalid_frame_header}
+      :unreadable -> {:halt, :invalid_content_length}
     end
   end
 
@@ -485,39 +629,54 @@ defmodule BeamMCP.Transport.Stdio do
   defp length_ends(<<>>, sum), do: {:ok, sum}
   defp length_ends(_other, _sum), do: :unreadable
 
-  # The block's remaining lines, read to the empty line that ends it whatever they hold, each
-  # under the same bound as any line (a lane sent 64 MiB on one of them and it was read
-  # whole). The answer is the worst thing seen:
+  # The block's remaining lines, to the empty line that ends it, each under the same bound as
+  # any line (a lane sent 64 MiB on one of them and it was read whole). The answer:
   #
   #   * `:exact`: header lines only;
   #   * `:long_header`: one of them was over the bound, and began as a header that is not a
   #     length. It is dropped, and the frame still ends where its length says;
   #   * `:repeated`: a second `Content-Length`, read or over the bound;
   #   * `:lost`: a line that is not a header (no name, white space in the name, no colon; a
-  #     line of spaces is such a line and not the end of the block), or a read that failed.
+  #     line of spaces is such a line and not the end of the block), a line that does not end
+  #     at CR LF or holds another carriage return, or a read that failed;
+  #   * `:eof`: the input ended inside the block.
+  #
+  # The last three end the reading, so the block is read no further once one is known.
   defp rest_of_block(seen) do
-    case read_line_bounded() do
-      :eof ->
-        :eof
-
-      {:error, _reason} ->
-        :lost
-
-      {:too_long, head} ->
-        rest_of_block(worse(seen, header_kind(head, :long_header)))
-
-      {:ok_line, line} ->
-        case line do
-          empty when empty in ["", "\r"] -> seen
-          _ -> rest_of_block(worse(seen, header_kind(line, :exact)))
-        end
+    case read_line() do
+      :eof -> :eof
+      {:error, _reason} -> :lost
+      {:line, _line, :eof} -> :eof
+      {:line, "\r", :lf} -> seen
+      {:line, line, :lf} -> next_in_block(seen, header_kind(line))
+      {:too_long, %{ended: :eof}} -> :eof
+      {:too_long, long} -> next_in_block(seen, long_header_kind(long))
     end
   end
 
-  defp header_kind(line, plain) do
+  defp next_in_block(_seen, kind) when kind in [:lost, :repeated], do: kind
+  defp next_in_block(:long_header, _kind), do: rest_of_block(:long_header)
+  defp next_in_block(:exact, kind), do: rest_of_block(kind)
+
+  # A carriage return inside a header line is where another reader ends the line, and what
+  # follows it there may be a second length (`X: a\rContent-Length: 0`): such a line is not
+  # one this reader can say it placed. Nor is one with no carriage return before its line
+  # feed, the empty line that would end the block included.
+  defp header_kind(line) do
     cond do
       content_length_header?(line) -> :repeated
-      header_name?(line, 0) -> plain
+      not String.ends_with?(line, "\r") -> :lost
+      bare_carriage_return?(line) -> :lost
+      header_name?(line, 0) -> :exact
+      true -> :lost
+    end
+  end
+
+  defp long_header_kind(%{head: head, carriage_return: carriage_return}) do
+    cond do
+      content_length_header?(head) -> :repeated
+      carriage_return != :end -> :lost
+      header_name?(head, 0) -> :long_header
       true -> :lost
     end
   end
@@ -530,15 +689,16 @@ defmodule BeamMCP.Transport.Stdio do
 
   defp header_name?(_other, _seen), do: false
 
-  @block_order [:exact, :long_header, :repeated, :lost]
-
-  defp worse(a, b),
-    do: Enum.max_by([a, b], fn kind -> Enum.find_index(@block_order, &(&1 == kind)) end)
+  # The stated length is the frame. A body the input ends inside is not one: until 1.0.2 it
+  # was decoded and served, though a reader in front that waits for the stated bytes never
+  # held a whole frame to look at. A length of nothing asks the device for nothing.
+  defp read_legacy_body(0), do: decode("")
 
   defp read_legacy_body(length) do
     case read_upto(length) do
-      :eof -> :eof
+      :eof -> {:halt, :truncated_frame}
       {:error, _reason} -> {:halt, :uncounted_frame}
+      body when byte_size(body) < length -> {:halt, :truncated_frame}
       body -> decode(body)
     end
   end

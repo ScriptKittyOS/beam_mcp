@@ -87,6 +87,12 @@ defmodule BeamMCP.Fault do
 
   # ---- what -----------------------------------------------------------------------------
 
+  # `{:badarg, term}` is an Erlang error Elixir names by writing the term into a message
+  # (`ArgumentError`, "argument error: " and `inspect(term)`), and a message is written. It
+  # is named here and its term is a shape, as every other Erlang error's is.
+  defp what(:error, {:badarg, term}, _frames),
+    do: "(ArgumentError) " <> shape(term, @depth)
+
   defp what(:error, reason, frames) do
     case if(is_exception(reason), do: reason, else: normalize(reason, frames)) do
       nil -> "(error) " <> shape(reason, @depth)
@@ -110,6 +116,26 @@ defmodule BeamMCP.Fault do
   end
 
   defp type(%{__struct__: type}), do: inspect(type)
+
+  # TWO MESSAGES ARE ELIXIR'S, MADE FROM A TERM, and they arrive made when the fault was
+  # caught with `rescue`, which hands over the exception and not the reason (the HTTP
+  # transport's sites do; the clause above never saw them, and the first fix was that
+  # clause alone): `{:badarg, term}` as "argument error: " and the term inspected, and
+  # arithmetic that failed as "bad argument in arithmetic expression: " and its operands,
+  # when the stacktrace held them. The term cannot be had back from the text, so the text
+  # is cut where the term begins. A host's own message that begins the same way loses what
+  # follows the colon.
+  #
+  # EVERY OTHER MESSAGE IS ITS AUTHOR'S WORDS and is written, cut and escaped. Some quote
+  # what the code was given (`Date.from_iso8601!/1`: "cannot parse \"...\" as date"), so a
+  # callback that hands a client's text to such a function puts up to @message_bytes of it
+  # in the line; the threat model says so. There is no telling such a message from one a
+  # host wrote to be read, and those two above are different in kind: a term printed whole.
+  defp said(%{message: "argument error: " <> _term}),
+    do: " " <> quoted("argument error") <> " (its term is not written)"
+
+  defp said(%{message: "bad argument in arithmetic expression: " <> _operands}),
+    do: " " <> quoted("bad argument in arithmetic expression") <> " (its term is not written)"
 
   defp said(%{message: message}) when is_binary(message), do: " " <> quoted(message)
 

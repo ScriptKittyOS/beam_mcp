@@ -178,6 +178,70 @@ defmodule BeamMCP.ServerTest do
            }
   end
 
+  # Found by the review of the 1.0.2 candidate. The text of a result was the payload from the
+  # pretty printer: every array item on a line of its own, indented two spaces a level. A
+  # tool that returns what it was sent (an echo, or its input beside its answer) returned an
+  # array nested 58 deep at about 60 times its size, built in memory: 1 MiB in, 60 MiB out.
+  # The text is now the JSON as the specification asks for it, serialised, with nothing
+  # added per level.
+  test "the text of a result is the payload's JSON, and costs nothing per level of nesting" do
+    defmodule EchoCatalog do
+      def capabilities do
+        tool = %BeamMCP.ToolSpec{
+          name: :echo,
+          command_class: :observe,
+          mode: :read_only,
+          description: "Echo.",
+          input_schema: %{"type" => "object", "properties" => %{"v" => %{}}}
+        }
+
+        %{tools: [tool], resources: [], prompts: []}
+      end
+    end
+
+    depth = 58
+    inner = "[" <> String.duplicate("0,", 49_999) <> "0]"
+    v = String.duplicate("[", depth) <> inner <> String.duplicate("]", depth)
+
+    body =
+      ~s({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"v":) <>
+        v <> "}}}"
+
+    {:ok, message} = BeamMCP.JSON.decode(body)
+    state = Server.new(catalog: EchoCatalog, dispatch: fn _name, args, _opts -> {:ok, args} end)
+    {_state, response} = Server.handle_message(state, message)
+
+    assert response["result"]["isError"] == false
+    [%{"type" => "text", "text" => text}] = response["result"]["content"]
+    assert text == ~s({"v":) <> v <> "}"
+    assert BeamMCP.JSON.decode(text) == {:ok, response["result"]["structuredContent"]}
+
+    # The payload once as text and once as structured content, and the envelope.
+    out = BeamMCP.JSON.encode!(response)
+    assert byte_size(out) < 2 * byte_size(body) + 4_096, "#{byte_size(out)} bytes out"
+
+    # Twice is for a payload with nothing to escape. The text is JSON inside a JSON string,
+    # so what the payload escapes is escaped again there: a quote or a backslash is two
+    # bytes in the body, two in the structured content and four in the text, three times
+    # over, and that is the most (measured over every character in each spelling a client
+    # can send it in: 3.0 for those two, 2.5 for `\n` and its like, 2.17 for `\u001f`).
+    for {spelled, least, most} <- [{~S(\"), 2.9, 3.0}, {~S(\\), 2.9, 3.0}, {~S(\n), 2.4, 2.5}] do
+      string = String.duplicate(spelled, 100_000)
+
+      body =
+        ~s({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"v":") <>
+          string <> ~s("}}})
+
+      {:ok, message} = BeamMCP.JSON.decode(body)
+      {_state, response} = Server.handle_message(state, message)
+      assert response["result"]["isError"] == false
+
+      out = byte_size(BeamMCP.JSON.encode!(response))
+      assert out > least * byte_size(string), spelled
+      assert out < most * byte_size(string) + 4_096, spelled
+    end
+  end
+
   test "unknown tools return a JSON-RPC error" do
     state = Server.new(catalog: FakeCatalog)
 

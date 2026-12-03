@@ -24,8 +24,10 @@ defmodule BeamMCP.Cursor do
   version, the list's kind and the key. Opaque by contract: a client passes it back
   unchanged and reads nothing from it. Stable: the same position is the same bytes, written
   and read -- `decode/2` admits the bytes `encode/2` writes for a position and no other
-  spelling of them (padding, a member more, space or another order inside), so two requests
-  ask for the same page exactly when their cursors are the same string. Typed:
+  spelling of them (padding, a member more, space or another order inside), so one position
+  is one string. A position is a key, and "after this key" is answered for a key the list
+  does not hold: two different keys that fall between the same two items are two strings
+  for the same page, and the key `""` is the first page, as no cursor is. Typed:
   a cursor made for one list is refused by another, by name, so a `tools/list` cursor sent
   to `resources/list` is an invalid-params error and not a silently wrong page. Nothing is
   signed -- a forged cursor names a position, which any client may name by other means.

@@ -39,6 +39,143 @@ All notable changes to this project are documented here. The format follows
   `enum`, `const` and the walk into the value, so a bound a host wrote is read before the work
   it was written to prevent. A value that breaks a size keyword and another keyword at once is
   now refused for its size, where it was refused for the other.
+  The host's entries are put in that form once a call too, and kept as a set: 50,000 small
+  items under `items: {enum: [...]}` cost one lookup each, where each cost one comparison for
+  every entry (a test holds 1,000 entries to under three times the work of one). A refusal
+  no longer writes the whole `enum`, which went out twice in every refused call: it shows the
+  first 16 entries, each cut at 32 characters as a key is, then `and N more`; a `const` is
+  cut the same way, and an entry that is an object or an array is named by its kind. And a
+  number's comparable form is no larger than the number: a whole float was turned into an
+  integer at any size, and `1.0e308` is an integer of 136 bytes where the float is 16, so an
+  array of them was held at several times the body that carried it. Numbers still compare by
+  value, however written: `9007199254740992.0` equals 2^53 and does not equal 2^53 + 1.
+- **A `pattern` could cost the square of the string it was matched against: four seconds for
+  100 KB.** The pattern is the host's and the string is the client's. The library tries a
+  pattern at each position of the string in turn, and one that reads ahead before it fails
+  reads the rest of the string from every position: `[0-9]+[a-z]` against 100 KB of digits
+  took 4.0 s and 50 KB 1.05 s on OTP 28 (5.2 s and 1.3 s on OTP 27; all measured), four times
+  the time for twice the string. The
+  library's own step limit does not stop it, because the read ahead is a loop inside one
+  step. Every pattern check now has a bound, and a call has one over all of them. A check
+  on a string over 256 bytes runs in a process of its own with an allowance of work, 32
+  reductions for each byte of the string and 4,096 besides, and is stopped and refused past
+  it. Patterns that read a string once spend under one reduction a byte on OTP 28 and 29
+  (nine measured at 1 MiB, 0.06 to 0.81), so the allowance is about forty times what they
+  need there; on OTP 27 they spend 0.1 to 1.3, and it is about twenty-five times. A string
+  of 256 bytes or less is matched under a limit on the library's steps, 32 for
+  each byte and 256 besides (ordinary patterns were measured at 5 steps a byte, 7 on OTP
+  27): a first cut of this fix left short strings with no bound, and `(a+)+$` cost
+  milliseconds for each 21-byte item of an array. And the pattern checks of one call may
+  take a second between them, two microseconds for each byte they read and eight for each
+  check: that is for the work neither count sees. Three constructs are beyond all three on a long string.
+  `\X` reads a grapheme cluster, a back-reference compares a capture, and a script run
+  (`(*sr:...)`) walks all its group matched, each as much as the whole string in one step
+  the VM is charged little for, and a match that is not charged does not yield: it cannot
+  be stopped, and it holds its scheduler meanwhile. With the three bounds in place
+  `\X[0-9]` against a letter and a megabyte of combining marks still ran 25.7 s on OTP 28,
+  `(?i)(\p{L}*)\1[0-9]` against a megabyte of one letter 9.1 s, and `^(*sr:\p{L}*)!!`
+  against 200 KB of one letter 44 s (measured; the clock stood at 3.1 s for the megabyte
+  and 1.4 s for the 200 KB). So a pattern holding one of them is matched only against a
+  string of 16,384 bytes or less, and a longer string is refused (on OTP 27 the rule is
+  the back-reference's alone: `\X` is charged there as any read is, and that library has
+  no script runs). The three are where OTP 28's source for the library charges nothing
+  for a loop over the string (read whole, not run), and patterns generated to look for a
+  fourth found none (3,485 patterns on OTP 28 and 2,252 on OTP 29, a third of them made of
+  the newer library's own constructs, each against ten strings of 16 KB: every one charged
+  too little holds one of the three). The same 200 KB of digits is now refused in 78 to
+  80 ms and 1 MB in 388 to 390 ms on OTP 28 (medians of five, two runs,
+  measured).
+  The refusal reads `... could not be matched against the required pattern in the work its
+  length allows`. **Who this changes:** a host whose pattern does more than that on a long
+  string sees the new refusal where the check used to finish; anchor the pattern, or bound
+  the string with `maxLength`, which is read first.
+  And none of those bounds counts memory. A group that repeats (`(?:a|b)*`, `(\w+\s?)*`)
+  keeps a frame for each repetition until the match ends, so that it can come back to it:
+  a megabyte of one letter against `^(?:a|b)*c` held 545 MB on OTP 28, 592 MB on OTP 29
+  and 789 MB on OTP 27 for the one check (resident, measured; `1.0.1` ran the same match), in 0.1 to 0.3 s, far
+  inside the allowance. A match now runs under the library's depth limit, at 65,536
+  frames. At the limit it holds 17 to 18 MB on OTP 28 and 29 for a pattern with no
+  capturing group (34 to 36 MB with eight, and 78 MB on OTP 28 or 120 MB on OTP 29 with
+  thirty-two: a frame carries the captures) and 21 MB on OTP 27 whatever the groups
+  (measured), where decoding a body at the cap may hold 49 MiB; past it the check
+  is refused with `... could not be matched against the required pattern in the memory a
+  check may hold`. **Who this changes:** a host whose pattern repeats a group over a long
+  string. Under the limit a group of one letter is served to 32,766 repetitions, a group
+  of four (`(?:[A-Za-z0-9+/]{4})*`, the usual pattern for base64) to 262 KB, and a group
+  of words (`(?:\w+\s?)*`) to 109 KB (measured). A class (`[ab]*`) or a possessive group
+  (`(?:a|b)*+`) keeps no frame for each repetition and is served at any length: write the
+  group possessive where nothing after it needs a repetition given back, or bound the
+  string with `maxLength`. No match runs in the
+  caller, and the caller is linked to no process of a check. The runtime's library can end
+  the process it runs in, past any `try`: a match that has given its time slice back and
+  then meets a heap limit the pattern names (`(*LIMIT_HEAP=1)`), or a recursion that
+  comes back to where it began (`(?R)`, `(?1)`), is raised as `internal_error`, which the
+  runtime hands to no handler; the same match that has not given its slice back is
+  answered "no match" (read in the runtime's source for OTP 27, 28 and 29, where the code
+  for a match that comes back from a yield has no case for those two answers; measured on
+  28 and 29). `1.0.1` ran every match in the process that called `validate/2`, and so did
+  the first cuts of this fix for a short string, with a linked process for a long one:
+  against `^(?:b|(?R))$` a string of 200,000 letters ended the caller every time, and
+  against a pattern of look-aheads and a group that recurses the 31st string of 250 bytes
+  did (measured; over HTTP that is the request's process, on stdio the server's loop). A
+  short string's one try now runs in a process by itself, whose step limit is its bound,
+  and a longer string's match under a guard that counts what it spends, reads the clock,
+  and watches the caller, so that a caller killed in the middle of a check takes the check
+  with it. The caller watches the one process it started, which ends with the answer as
+  its reason: one message to one fresh reference, whoever ended the process, so the
+  caller's mailbox is not searched and a caller that traps exits (a Plug under Bandit's
+  HTTP/1 handler, a host's GenServer) is left no message. A match the runtime ended is
+  refused as not matching. The runtime writes that end to the log itself, as an error
+  that carries the start of the string: that line is the runtime's and not this
+  package's, and only a pattern of one of those two kinds can cause it. **What this
+  costs:** a check of a short string is 2.3 microseconds where it was 0.4, most of it the
+  process: 100,000 strings of 11 bytes are checked in 0.23 s, and the 349,525 empty
+  strings a body of 1 MiB can hold in 0.8 s (measured on OTP 28), which is why the clock
+  has its allowance for each check. The reach census gains `spawn_link/1`, `exit/1` and
+  the three places a process is started, and the census of started processes says which
+  of them watches its starter and which ends by a count of its own.
+  On OTP 27 that is not enough, and the check is run another way. That release's library
+  (PCRE 8.45) has a fault of its own: a try at one position that ends having spent exactly
+  what was left of the process's time slice leaves the library's limit at zero, which it
+  reads as none, and the rest of the match is neither counted nor interruptible. Measured
+  with `[0-9]+[a-z]` on 100 KB of digits: in 7 runs of 12 a timer on the same scheduler did
+  not fire for the five seconds the match took, and a process in that state cannot be asked
+  what it spent or be stopped. It takes a second try in the same match, so on PCRE 8 the
+  pattern is compiled as one try, `(?s:.*?)` in front of it and anchored, which matches
+  exactly where the pattern matches anywhere (4,224 generated patterns against nine strings
+  each: of the 38,016 pairs, 40 where one form or the other reached the library's step
+  limit are set aside, and of the 37,976 answers compared none differs) and is counted
+  throughout (12 runs of 12 interruptible). With it the 200 KB of digits is refused in 62 ms and 1 MB in 310 ms on OTP 27, and a pattern
+  that reads a megabyte once takes 1 to 45 ms (plain, up to 50; measured). Three kinds of
+  pattern cannot be run that way and are run plain there, with no bound: one holding a
+  backtracking verb (`(*PRUNE)` and the like), one that recurses into the whole of itself
+  (`(?R)`), and one that does not compile inside a group. None is ECMA-262. Which kind a pattern is,
+  is the library's own reading: a first cut looked for `(*` and `(?R` anywhere in the text,
+  and so ran plain a pattern that only holds them as literals (`\(*`, `[(*]`), which
+  ECMA-262 allows; a second followed the pattern past its escapes and classes itself, and
+  read some spellings another way than the library does (after a class that opens with
+  `\E`, as in `[\E][]`, it took the rest of the pattern for the inside of a class), so a
+  `(?R)` there was not seen, the pattern was run as one try, and strings the pattern
+  refuses were served (50 of 5,461 short strings against one such pattern, measured). A
+  third had the library compile the pattern once more with the mark replaced by a group it
+  does not know, and where the mark's last character began a range in a class (`[(*-9]`,
+  `[(?0-9]`) the replacement made a range out of order: an ECMA-262 class was taken for a
+  verb and run plain, and so was an escaped backslash before `g<0>`, which that cut still
+  looked for anywhere. Now the mark is kept whole and characters no token can hold are put
+  inside it, for each of the six spellings (`(*`, `(?R`, `(?0`, `\g<0`, `\g'0`, `\g{0`):
+  the pattern still compiles where the mark stood as characters and cannot where it stood
+  as a token (31 spellings that are characters and 23 that are tokens, each judged as the
+  library reads it on OTP 28 and 29, and on OTP 27 the 51 of them that compile there).
+  One place is known where a mark that is characters does not still compile, because the
+  changed copy is longer: on OTP 27 the alternatives of a group inside a lookbehind must be
+  of one length, so `(?<=a(?:\\g<0|bcde))x` is taken for a pattern that calls itself and is
+  run plain there (measured; read as characters on OTP 28). That spelling holds `\g` and
+  so stays under the 16,384-byte rule; `(?<=a(?:\Q(?R\E|bcd))x` is the same place under
+  no length (measured), and a test now holds what each library does with both. The three constructs of the 16,384-byte rule are looked for anywhere in the
+  pattern, which errs one way: an escaped backslash before a digit (`\\1`) counts, and such
+  a pattern refuses a long string it could have been run against. From OTP 28 a pattern of those three
+  kinds is matched in the process of its own at any length, under the allowance and the
+  clock. The reach census gains `:re`, for the step limit `Regex` has no option to set.
 - **The length of a number was bounded only by the decoder, and only on some versions of it.**
   Jason `1.4.0`, which the requirement `~> 1.4` admitted, decodes an integer of any length,
   and a million digits cost seconds of CPU for one request; from `1.4.1` Jason refuses past
@@ -65,6 +202,22 @@ All notable changes to this project are documented here. The format follows
   signature over these two headers verifies the one spelling. A gateway or proxy in front
   that decides on the raw header is not fixed by this, and the README now says it must
   decode.
+  Three more of the same kind, found reading the fix. An `Mcp-*` header sent on more than
+  one line is refused, `400`, before either hook runs: two equal `Mcp-Name` lines were served,
+  and a hook read a list of two where it expected one name. An integer parameter has one
+  header spelling, the integer's decimal string, which is what the revision has a client
+  write: `42.0`, `42.00` and `-0` were each served as the body's integer, so a hook read
+  three strings for one value. Each is now refused, `400` (`-32020`), once the body is read
+  and before the tool runs; the revision's advice that a server compare the two as numbers
+  is not followed, and the code says why. Nothing is converted, and the host's catalog is
+  not asked, before `authorize/1` has answered. An `Mcp-*` header whose value is not UTF-8,
+  as it was sent or once its encoded form is decoded (`=?base64?/w==?=` is ASCII as sent and
+  the byte 0xFF decoded; a first cut read only what was sent),
+  is refused, `400`, before either hook runs and before the body is read, so with no id. And a value
+  that cannot be a plain header value is handed to the hooks encoded however it was sent,
+  where it had been handed over raw or encoded as the client chose. Last, the `405` no longer
+  writes the request's method back: a method holding a byte that is not UTF-8 made that
+  answer a `500` and a log line.
 - **On stdio, a request inside a malformed `Content-Length` frame was served.** The stdio
   transport reads MCP's lines, and also the older `Content-Length` framing. In that framing it
   skips bytes it does not decode (the header block, and the body of a frame it refuses), and
@@ -84,13 +237,49 @@ All notable changes to this project are documented here. The format follows
   line should be. A frame it can place and will not serve, over the cap or with a header over
   the line bound, is refused by name and skipped to its last byte as before, and the loop
   goes on. Two things a client can see. The answer to a bad length now ends
-  `; reading stops here`, and the loop ends with it, where it went on. And on OTP 27 a
+  `; reading stops here`, and the reading ends with it, where it went on. And on OTP 27 a
   `Content-Length` frame holding a character from U+0080 to U+00FF (`é`, for one) is refused
   and ends the loop, because that release cannot tell whether such a character was one byte
   on the pipe or two; the same request on a line is served, and OTP 28 and later count bytes.
   A filter in front of this transport that reads lines only does not see a request sent in a
   `Content-Length` frame, and that is not changed by this: the moduledoc now says a filter has
   to frame as the reader does.
+  The same rule now holds for lines, after a second reading found each narrower rule
+  passed (a length named behind a space the list did not hold, or past the first 1,048,577
+  bytes of a line; a line refused for a carriage return, with a frame after it; a second
+  `run/1` in front of the same input): **the reader places every byte, or it stops.** A
+  line that is not JSON ends the reading, whatever it holds, and so do a line the decoder
+  refuses part-way (nested too deep, a repeated key, a number too long), a line over the
+  bound, a carriage return anywhere in a line but directly before its line feed, and a line
+  or a body the input ends inside. A header line of a `Content-Length` block ends at a
+  carriage return and a line feed, as the base protocol writes it, and so does the empty
+  line: a block whose lines end at a line feed alone ends the reading, because a reader
+  that holds to the carriage return took the first body for a header. What ends the reading
+  is answered once (the message ends `; reading stops here`), one line goes to standard
+  error, the rest of standard input is read and dropped to its end, and `run/1` returns
+  `:ok`. A host that runs it again (a supervisor restarting its child) finds nothing to
+  read, under any process or group leader. A line that is JSON and is not an object (a
+  number, an array, a string) is one whole message to every reader: it is answered `-32600`
+  and the next line is read, as before.
+  **Who this changes:** a client that sent a line that was not JSON, or one over the bound,
+  and went on, is answered once and no further; a last line with no line feed is answered
+  and not served; a client that ends the header lines of a `Content-Length` block with a
+  line feed alone is not served; and after a stop `run/1` returns when standard input
+  ends, where it returned at once.
+  One difference is stated and not removed: on OTP 27, in line mode, a line holding a byte
+  that is not UTF-8 arrives with each byte read as its Latin-1 character and is served that
+  way (measured: the bytes `63 61 66 e9` are served as `café`). A valid line with `é`
+  arrives the same, so the reader cannot refuse one without the other; OTP 28 and later
+  refuse such a line. From that byte on, that release's device reads the rest of the input
+  as Latin-1 as well, so a valid `é` on a later line is served as `Ã©` (measured over a
+  pipe, and held by a test on each release). On OTP 27 a filter in front must refuse a line
+  that is not UTF-8, which keeps both from happening.
+  Two more are stated on the module's page. A line ends at a line feed and nowhere else:
+  U+0085, U+2028 and U+2029 unescaped inside a string are text, as JSON allows, and a
+  filter in front that splits at them (Python's `str.splitlines` and Java's
+  `Scanner.nextLine` do, measured) sees several lines where this reader sees one message.
+  And a stop lasts as long as the run: a host that ends a stopped run and starts another on
+  the same input has that one read on.
 - **A template's `{var}` matched more than one segment.** `resources/read` hands the uri to
   the catalog's reader as the client sent it, undecoded, after a listed template has matched
   it. `{var}` was any run of bytes without a raw `/`, so `file:///docs/{name}` matched
@@ -108,6 +297,34 @@ All notable changes to this project are documented here. The format follows
   that relied on a line break under `{+var}`; a uri listed by its own `BeamMCP.ResourceSpec` is
   matched as itself, as before. Spaces, other scripts, a bare `%` and other encoded bytes
   are matched as before.
+  Four more, found reading the fix. A `{var}` took a raw `?` and `#`, which end the path
+  or the host a variable stands in: `file:///docs/{name}.txt` matched
+  `file:///docs/secret.key#.txt`, and `https://{tenant}.example.com/x` matched
+  `https://evil.test#.example.com/x`. It takes neither now; `{+var}` still does. The line
+  breaks refused are every one a reader may honour: the second control block (U+0080 to
+  U+009F), U+2028 and U+2029, raw or percent-encoded, beside the first. A template whose
+  literal text holds a `%` that does not begin a percent-encoded byte is refused by
+  `BeamMCP.Catalog.validate/1`: under `x://d/%{a}` a value could begin inside an escape, so
+  `x://d/%2E%2E` matched. And no template is tried against a uri over 8,192 bytes: every
+  template is tried in turn, so a megabyte of dots that took 234 ms against one template took
+  6.6 s against thirty (measured). **Who this adds:** a host whose `{var}` values hold a raw
+  `?` or `#` (use `{+var}`; percent-encoding them does not help, as the next paragraph says), one whose template literal has a bare
+  `%` (write `%25`), and one that reads uris over 8,192 bytes through a template.
+  Three more, from a second reading. `%23` and `%3F` are refused under `{var}` as the raw
+  `#` and `?` are, and as `%2F` already was. A `{var}` in an authority takes nothing that
+  divides one (`:`, `@`, `[`, `]`, raw or percent-encoded): `https://{tenant}.example.com/x`
+  matched `https://evil.test:443.example.com/x`. And a uri whose percent-escapes do not
+  decode to UTF-8 matches no template: `x://d/a%C0%AFb` matched `x://d/{name}`, and
+  `%C0%AF` is a slash to a decoder that takes overlong forms. **Who this adds:** a host
+  whose `{var}` values hold an encoded `?` or `#` (use `{+var}`), one whose template has a
+  `{var}` in the authority that must take a port or a user (write them as literals or
+  variables of their own), and one whose uris carry percent-encoded bytes in another
+  encoding than UTF-8 (list such a uri as a resource of its own).
+  One more, from a third reading. A control character spelled half raw and half escaped
+  (the byte `0xC2` and then `%85`, which decode together to U+0085) was read as neither a
+  raw one nor an escaped one and matched `{var}`: the decoded uri is now asked for the
+  control characters as well. No JSON string is such a uri (the raw half is not UTF-8), so
+  this reaches only a host that calls `BeamMCP.Catalog.readable?/2` with bytes of its own.
 - **Matching a uri against a template could cost the square of its length: 37 seconds for one
   request.** The matcher turned a template into a regular expression, and the library that
   ran it backtracks. With two variables in one segment (`{name}.{ext}`, `{owner}-{repo}`)
@@ -125,6 +342,11 @@ All notable changes to this project are documented here. The format follows
   a run. The exception: the dot-segment rule of the entry above is now asked of every way to
   place the variables, where a first cut asked it of one. No regular expression is compiled
   per read any more. The reach census gains `:binary` (the search) and four bit operations.
+  The first cut of the UTF-8 check in the entry above had a square of its own: it decoded
+  the uri's escapes by rebuilding the rest of the uri at every `%` that began no escape.
+  A `resources/read` is held to 8,192 bytes before that check, where a uri of `%` cost
+  2.05 ms and costs 0.45 ms now; the matcher called by itself on 1 MiB of `%` cost 6.5 s
+  (36 ms at 64 KB) and costs 93 ms. It reads the uri once.
 - **Over HTTP, a request was served whatever it said its body was** (since the first release).
   Neither `Content-Type` nor `Content-Encoding` was read: a `tools/call` sent as `text/plain`,
   or marked `content-encoding: gzip` over plain JSON, was answered 200 and the tool ran. A
@@ -184,6 +406,26 @@ All notable changes to this project are documented here. The format follows
   at 1,024 bytes; a hook that returns something else is told the shape of what it returned.
   A result that cannot be written as JSON (a string that is not UTF-8) is still a
   `Jason.EncodeError` and a `-32603`; its message no longer quotes the bytes.
+  One Erlang error was left out of that and is in it now: `{:badarg, term}`, which Elixir
+  turns into an `ArgumentError` whose message is the term inspected. Its term is not
+  written, however the error is caught: where it arrives as raised (stdio) the line has the
+  term's shape and none of its values, as for every Erlang error, and where it arrives
+  already rescued, as the exception (HTTP), the words `"argument error"` and no more. A
+  first cut matched the error only as it is raised. An
+  `ArithmeticError` whose message carries its operands (evaluated code writes them) is
+  written the same way.
+  What is not left out, and is now said: an exception that holds its message as a string is
+  its author's words, and some libraries quote what they were given in it
+  (`Date.from_iso8601!/1`, `String.to_integer/1`). Such a message is written as any is, cut
+  at 256 bytes with its control characters escaped, so up to that much of a client's text
+  can stand in one log line, in quotes. A test pins it.
+- **The text of a tool's result was indented, and indentation grows with depth.** A
+  `tools/call` result carries its payload twice, as `structuredContent` and as text, and the
+  text was pretty-printed: two spaces a level on every line. An array nested 64 deep is 130
+  bytes compact and 8,450 indented, and 2,000 arrays nested 61 deep around one number came
+  back 64 times their size (measured). The text is now the payload's JSON as the rest of the
+  response is written, on one line. **Who this changes:** a client that showed that text to a
+  person sees it unindented; the value it parses to is the same.
 - **An exception the host returned was sent to the client with its message.** `1.0.1` made
   `{:error, exception}` from a dispatch encodable as the exception's type and message. A
   message is written by whatever raised the exception, and the standard ones print the term
@@ -257,6 +499,8 @@ All notable changes to this project are documented here. The format follows
   `encode/2` writes for the position and nothing else; any other spelling is the same
   `-32602` an unreadable cursor gets. Who this changes: nobody who hands back the `nextCursor`
   they were given, which is all MCP allows a client to do with one.
+  The moduledoc went one step too far the other way and said a page has one string: two
+  keys that fall between the same two items are two strings for one page, and it says so.
 - **The README and the threat model gave the ceiling on requests in flight as the number of
   connections.** HTTP/2 is on by default in `Bandit`, and a connection carries up to 500
   streams, each in its own process, with one more process from this Plug for a stream that
@@ -274,6 +518,9 @@ All notable changes to this project are documented here. The format follows
   or a tool does not run (measured); `authorize/1` also runs for a stream the client has
   already reset (50 of 50). The README now says both and what to do about each, and that a
   stdio client can end the server and chooses the revision.
+  A reset alone does not stop the process: a tool running when its stream was reset ran to
+  its end 5 times of 5, and its answer was dropped (measured). The threat model's row on
+  connectome reads says the same now, so a read that is reset still costs its whole build.
 - **`SECURITY.md` still called the package pre-1.0**, in two places. Corrected, with what a
   patch release may change.
 - **A connectome read whose client went away left an `:xref` server behind, for the life of
@@ -318,6 +565,10 @@ All notable changes to this project are documented here. The format follows
   `Jason.DecodeError` and is now `{:invalid_json, term}`. It stays unspecified. Jason remains
   a dependency, as the writer. `:json` reads a number of any length, so the bound in the
   entry above is the one that holds.
+  A body that repeats a key is read a second time, to name the key: the heap is the larger of
+  the two reads, not their sum, and the time is both (measured: 52 MiB where the same body
+  without the repeat needed 48, and 120 ms where one read took 34). A test holds such a body
+  inside the same 64 MiB.
 
 ### Fixed: the repository's tools and workflows
 
@@ -354,6 +605,20 @@ reader run from the repository. `docs/provenance.md`, which gives the reader's c
   account**, and asked the reader to compare the fingerprint by eye. `git tag -v` says "Good
   signature" for any key in the keyring. The commands now use a keyring of their own and pass
   only when the signature's primary key has the fingerprint the page gives.
+  They also ask GnuPG for its word that the signature is good (`GOODSIG`): the line that
+  carries the fingerprint (`VALIDSIG`) is printed for a key that has expired or been revoked
+  too, and a check that read only it passed both (measured with throwaway keys, GnuPG 2.4.4).
+  Two more ways through, found by hand on the candidate. A ref pointed at another release's
+  signed tag object passed, because the object's own `tag` line was never read. And a tag
+  carrying two signatures passed with `GOODSIG` from one key and `VALIDSIG` from the named
+  key, revoked. The check now asks five things: git's own status, that the tag object names
+  the release asked for, that it carries one signature, that the signature is good, and
+  that the named key made it. A test runs the page's block as written on tags planted for each
+  case.
+  A sixth, from a second review of the candidate: the tagged commit's `mix.exs` must name
+  this package. The same key signs `beam_mcp_signer`'s tags, under the same names, and a
+  ref in a clone of this repository pointed at that repository's signed tag of the version
+  asked for passed all five (measured). The test plants that tag too.
 - **``docs/provenance.md`` said a key that signed a release stays in `release-keys/`**, with no rule for a
   key that is compromised. It now says such a key's file is deleted, and why that matters:
   `verify` accepts any key in the directory that a document names.
@@ -369,6 +634,55 @@ reader run from the repository. `docs/provenance.md`, which gives the reader's c
   the repositories. Not in their place: on 2026-12-02 the global database held 7 advisories
   for `bandit`, the newest from May, and Bandit's repository published 28. Advisory text is
   printed quoted, as it goes into a CI log.
+  Three readings are stricter still. An `erlang` or `hex` entry whose name is missing, empty
+  or not spelled as a package is spelled is held, not dropped as another package. A range is
+  read only as one version or one interval: a comma typed for "or" (`1.3.0, 1.3.1`, or two
+  ranges) and a hyphen range parsed into a requirement no version satisfies and read as
+  clean, and are `NOT MEASURED` now. And a `200` from OSV that is not the answer it documents
+  is a failed reading (exit 2), not a crash (exit 1).
+  Four more, from a second reading. A name is compared without case or separators:
+  `ThousandIsland` for `thousand_island` was taken for another package and dropped. A
+  version with a part left off is padded only where padding does not move the bound (`<`
+  and `>=`): `<= 1.14` was read as `<= 1.14.0`, so 1.14.1 read clean, and is `NOT MEASURED`
+  now. A pre-release that begins with a digit, which is what a hyphen range with an odd
+  upper bound parses to, is `NOT MEASURED`. And an answer from GitHub in a shape the script
+  does not know is a failed reading (exit 2), where it raised (exit 1).
+  Three more, from a third. An `erlang` or `hex` entry that named a module
+  (`Bandit.HTTP2`) was taken for another package, because a dot was let into a package's
+  name: Hex has none, and the entry is held. A range whose bound is a pre-release with a
+  hyphen in it (`1.0.0-rc.1-1.0.0-rc.5`, `1.0.0-rc1-1.4.0`) was split at the wrong hyphen
+  and read as clean; a pre-release part that begins with a digit anywhere in the bound is
+  `NOT MEASURED` now. And a `200` from the registry that is not a package's entry (a list,
+  a string, an entry with no links) was read as "no repository", so only the global
+  database was asked: it is a failed reading. The self-test plants each. A fourth pass
+  found the first two half held: a module written with no dot (`Bandit-HTTP2`,
+  `bandit_http2`) was still taken for another package, and so was a range whose second
+  bound begins with a capital `V`. An entry's name is now another package's only when the
+  registry knows a package of that name (hyphens read as underscores), so every other
+  spelling is held to this one, and the bound's `v` is read in either case. A registry
+  reading that failed was also printed as "unwatched ... links to no GitHub repository"
+  beside its `NOT MEASURED` line; it is no longer. A last pass found three more in what
+  that added. Whether the registry knows a name is something anyone can change by
+  registering it, so an entry could be dropped by registering its spelling: a name is
+  another package's now only when the registry has had that package since before the
+  advisory was published, and when either time cannot be read the entry is held (a name
+  someone registered before the advisory still reads as another package: not closed).
+  Each name was a request with no count on them: a run asks the registry about 64 names
+  in advisories, says so when it stops, and holds the entries it did not ask about. And
+  `1.0.0-rc.1-rc.5`, "rc.1 to rc.5" with the second bound cut short, parsed as one
+  version: a second hyphen after the numbers is unreadable. The self-test's registry is
+  now its planted answers, read by the code that reads them in a run, and the self-test
+  makes no request. A review of those found two more. A name typed in parts was judged by
+  its last part alone, so `bandit/http2` in bandit's own repository was dropped as the
+  package `http2`, which the registry has had for years: a name is this package's now
+  when any part of it is. And a version with a hyphen and no operator before it
+  (`1.0.0-latest`, for "1.0.0 and everything after") parsed as one pre-release, so a
+  locked 1.2.0 read clean: with no operator a hyphen is unreadable, and one pre-release
+  is written `= 1.0.0-rc.1`, as GitHub writes it. A review of that found the same
+  reading without a hyphen: `1.0.0..` (dots typed for "and up") and `1.0.0+later` each
+  read as 1.0.0 alone. An empty part between dots is not a number, and a `+` in a bound
+  is unreadable. So is a range with nothing on one side of a separator (`1.0.0,`,
+  `, 1.0.0`): the empty clause was dropped and what was left read as the whole range.
 - **`.github/workflows/provenance.yml`, five things a review read in it.** A manual run's `ref`
   was given to `git show`, and what that printed to `mix local.hex`, before any step held the
   ref to a release tag: it is now held to this run's commit or an existing `v` tag first, and
@@ -377,6 +691,70 @@ reader run from the repository. `docs/provenance.md`, which gives the reader's c
   token in `.git/config`; it no longer does. Its three in-run attestation checks did not
   name the workflow that must have attested; they do, as the consumer's check already did.
   Tests lift the first step from the file and run it against refs that are not release tags.
+  Naming the workflow is not enough either, in the file or on the page: `--signer-workflow`
+  names a file at any ref, the workflow can be started by hand on any branch, and `0.13.0`'s
+  digest carries attestations made on two branches (read back from GitHub's store). Every
+  check now also gives `--source-ref`: the run's own ref in the workflow, and the release's
+  tag in `docs/provenance.md`, which passes for the build provenance of every release from
+  `0.6.0` (the release signature of `0.13.0` was attested by a manual run on `main`, and the
+  page names that ref for it). A ref is a name, and a name can be moved: every check also
+  gives `--source-digest`, the run's own commit in the workflow, and on the page the commit
+  the signed tag names, read once the tag check has passed (GitHub CLI 2.68 or newer). Where
+  several attestations were downloaded into one file, `gh attestation verify` passes when
+  any one of them does, and the page and the workflow then read all of them: the SBOM is
+  now taken from a bundle verified by itself. The first cut of this gave `--source-digest`
+  on one of the page's commands: the SBOM's check and the release signature's named the ref
+  alone. Every check the page gives after the tag check now carries it, each block sets the
+  commit from the checked tag, and a test holds both. A last pass ran the page's
+  blocks with each step made to fail by itself, and four went on past the failure: `c` was
+  set on a line of its own, so a tag that did not pass left `gh` an empty `--source-digest`
+  and a block that named another version took the commit of a tag nothing had checked; the
+  SBOM was written out whether or not its bundle had verified; the release signature loop
+  left with `break`, whose status is 0, and said nothing when there was no document at
+  all; and it asked for the first 30 attestations where the workflow asks for 100. The tag
+  check is now a function, `release_commit`, that prints the commit only when the tag
+  passes; every later block takes the commit from it in the same command; the SBOM block
+  is one chain; and the release signature block ends in a verdict. The release
+  signature block also ran `tools/release_signature.exs`, and read `release-keys/`, as the
+  working tree had them: in a clone on another branch, or a fork that carries the signed
+  tags, the tag and the attestation passed on the genuine release and then an unchecked
+  script printed the verdict (a review ran it so). The block now takes the tool, its lock
+  and the keys out of the commit of a release whose tag passes the same check, into a
+  directory made under the reader's home directory, and runs the tool with that
+  directory as the current one: Erlang
+  looks for code in the current directory before its own libraries, and a cut that ran
+  the extracted tool from the clone loaded and ran a `crypto.beam` or a `json.beam` lying
+  at the clone's root before anything was checked (a review; measured, and neither is
+  loaded when the tool runs from its own directory). A cut in between made that directory
+  under the shared temporary directory, where a `.tool-versions` file another account had
+  written one level up chose the `elixir` that a version manager ran (a last review;
+  measured with asdf); under a home directory that is the reader's alone no other account
+  writes above it, and the block does not check that it is. Each run that reaches the
+  tool makes a new directory, and the page gives the one command that removes them all. The
+  page says what this does not cover: the rebuild runs the script that is checked out,
+  and every block writes fixed file names into the clone, so the page is for a fresh
+  clone of the project's URL. Two of the repository's own scripts had the same shape
+  (`tools/probe_optional_deps.sh`, which the gate runs, and `tools/probe_audit.sh`: a
+  throwaway project made under the shared temporary directory, and `mix` run in it): each
+  now copies this tree's `.tool-versions` into the project first (measured with asdf,
+  before and after). And `tools/flake_hunt.sh`, run with no directory named, kept its
+  logs under one fixed name in the shared temporary directory, where links another
+  account had left were written through: it makes a directory of its own now. The
+  page names that release as `w`,
+  and a test holds `w` at this package's version or later, so a key deleted from
+  `release-keys/` stops being read by the page of the next release. The suite runs the
+  tag check, and each block that takes a commit from it and checks an attestation, under
+  bash and sh with `gh`, `curl` and `elixir` planted and makes these fail, each by itself: the tag check, the
+  attestation check, the tool's second call, no document at all, the tag check of the
+  release the tool comes from, and a commit that holds no tool. It does not make `curl`,
+  `gh api`, `head` or the SBOM's last `jq` fail, and it does not run the OpenSSL commands
+  or the `statement` line. And the release signature was handed to
+  `tools/release_signature.exs` through `jq '.predicate'`, which keeps the last of two equal
+  keys and says nothing, so the tool that refuses a repeated key never saw one: the tool
+  now reads the attested statement's own bytes (`verify --attested`). The step that
+  checks each release signature ran `elixir` inside a `while read` loop over the list of
+  them; on OTP 27 the VM read the rest of the list and one of three was checked (measured;
+  not on the OTP the workflow pins). It is given `/dev/null`, and the count is held.
 - **`tools/install-hooks.sh` pointed `core.hooksPath` at the tracked `tools/hooks/`**, and git
   runs every hook it finds there: a branch that added `tools/hooks/post-checkout` had it run on
   checkout, before anyone had read it, in any clone that had opted in (measured in a scratch
@@ -384,6 +762,39 @@ reader run from the repository. `docs/provenance.md`, which gives the reader's c
   no checkout changes them; a hook says so when the tracked file has come to differ from it,
   and `--status` shows which. **Who this changes:** a clone that ran the installer before; run
   it again, and it unsets the old setting. `tools/probe_install_hooks.sh` plants both cases.
+  Two things the copy left. `commit-msg` ran `tools/text_terms.sh` from the working tree,
+  and git runs that hook on a merge with the merged branch's tree already in place: the
+  installer now copies the script beside the hooks and the hook runs the copy. And in a clone
+  still on the old setting the tracked hook ran as itself and said nothing; it now names the
+  setting and refuses the commit until the installer has been run. And `pre-commit` runs
+  the gate from the working tree, which git also does when a merge, a cherry-pick or a
+  revert is concluded, with the other branch's scripts in place: the hook does not run the
+  gate then, and says so. A squash merge is a fourth (git marks it with `SQUASH_MSG`, not
+  `MERGE_HEAD`, and the first cut ran the squashed branch's gate). Those four are what git
+  marks while the hook runs; after `git cherry-pick -n`, `git apply` or
+  `git checkout <branch> -- <path>` it marks nothing, the commit is an ordinary one and the
+  gate in the tree runs, which `CONTRIBUTING.md` now says (measured, git 2.43.0). A
+  repository made with `--ref-format=reftable` keeps refs out of files, two of the marks
+  among them, and a cut that asked git for each name by its ordinary rules also found a
+  tag, a branch or `refs/NAME` of a mark's name: a tag called `MERGE_HEAD`, which a fetch
+  can bring, left every later commit ungated (a last pass; measured for each of the four
+  names in each of the three places). Where refs are files the file is the mark and nothing
+  else is asked. Where git names another ref format the hook asks git whether the ref of
+  exactly that name exists (`git show-ref --exists`), and only a yes is the mark. (A cut
+  in between asked for the name's full name and took git's answer for an ambiguous name
+  as the mark, so there a tag and a branch of a mark's name together did what the tag had
+  done.) Measured on git 2.43.0 with refs as files: what `show-ref --exists` answers for
+  git's own mark, for other refs of the name and for both, and the hook's reading of each
+  answer with a git planted to give it. git 2.43.0 cannot make a reftable repository, so
+  what git answers in one is not measured.
+- **`tools/release_signature.exs verify` read a signature document that said a thing twice.**
+  JSON does not say which of two equal keys a reader takes, and the decoder the tool used
+  keeps one silently, so a document could show one statement to another reader and have a
+  different one checked. A document that repeats a key, at any depth, is refused. A
+  `--require` that names no scheme (an unset shell variable gives one) is a usage error,
+  exit 2; the signer already refused it, as a failed verification. Only JSON's white space
+  may follow the document: `String.trim/1` decided that, and it takes Unicode spaces a JSON
+  reader refuses.
 - **The `1.0.1` fix to the HTTP/2 body read had no test of its own.** `1.0.1` made the body one
   binary where it had been a list with a cell per DATA frame. A test now reads a body a byte
   at a time, and after 200,000 empty pieces, through an adapter that reports what the reading

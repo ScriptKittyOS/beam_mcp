@@ -22,16 +22,23 @@ tool is not a fact about the change.
 check. **There is no baseline and none will be added:** this tree started clean, so a non-zero
 count is a failure rather than a number to hold. Run it before you push; CI runs the same
 script. To have git run it for you, `./tools/install-hooks.sh` once per clone copies the two
-hooks in `tools/hooks/` into the clone's own `.git/hooks`: `pre-commit` runs the gate,
-`commit-msg` reads the message through `tools/text_terms.sh` (the terms in rule 2, and no
-board ids). It is opt-in; `--uninstall` undoes it; `git commit --no-verify` is git's own bypass
+hooks in `tools/hooks/` into the clone's own `.git/hooks`, and `tools/text_terms.sh` beside
+them: `pre-commit` runs the gate, `commit-msg` reads the message through that copy of the
+terms script (the terms in rule 2, and no board ids), so a merge cannot bring its own. It is
+opt-in; `--uninstall` undoes it; `git commit --no-verify` is git's own bypass
 and CI still runs the gate. The copies do not follow the tree: a hook says so when the tracked
 file has come to differ from it, `--status` shows which, and running the installer again takes
 the tracked one. (Before 1.0.2 the installer pointed `core.hooksPath` at `tools/hooks/`, and
-git then ran any hook a checked-out branch put there. Running the installer again undoes that
-setting.) The hooks still run the working tree's `tools/gate.sh`, and `mix.exs` is code: read a
-pull request before running anything from it, and check one out with
-`git -c core.hooksPath=/dev/null checkout`.
+git then ran any hook a checked-out branch put there. A hook run under that setting now stops
+and says so; running the installer again undoes the setting.) While a merge, a squash
+merge, a cherry-pick or a revert is being concluded, `pre-commit` does not run the gate and
+says so: the tree then holds the other commit's `tools/gate.sh`. Those are the four git marks
+while the hook runs. It marks nothing after `git cherry-pick -n`, `git apply` or
+`git checkout <branch> -- <path>`, so a commit made after one of those is an ordinary commit
+and runs the gate those brought (measured, git 2.43.0; a first cut of 1.0.2 did not know a
+squash merge either). For every other commit the hooks still run the working tree's
+`tools/gate.sh`, and `mix.exs` is code: read a pull request before running anything from it,
+and check one out with `git -c core.hooksPath=/dev/null checkout`.
 
 **4. Rebase, never merge.** Keep history linear. Rebase onto `main` and force-push your branch
 rather than merging `main` into it.

@@ -19,6 +19,13 @@ work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$work/lib"
+# The consumer is built with the Erlang and Elixir this tree names, and with none that a
+# directory above it names. A version manager reads `.tool-versions` from the current
+# directory upward, and the directory above this one is the shared temporary directory:
+# a file another account had written there chose the `mix` that ran here (a review;
+# measured with asdf). release_tarball.sh and sbom.sh unpack the ref's own file, where the
+# ref has one (every tag from v0.4.0 on).
+cp "$root/.tool-versions" "$work/.tool-versions" || exit 1
 cat > "$work/mix.exs" <<MIXEOF
 defmodule OptionalDepProbe.MixProject do
   use Mix.Project

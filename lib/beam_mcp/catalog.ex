@@ -174,6 +174,11 @@ defmodule BeamMCP.Catalog do
   # The one call behind both resource readers.
   defp entries(catalog), do: catalog.capabilities().resources
 
+  # The longest uri a template is tried on. One read walks the uri once for every template
+  # listed: 1 MB of dots cost 234 ms against one template and 6.6 s against thirty (measured
+  # before this bound). At 8,192 bytes thirty templates cost tens of milliseconds.
+  @template_uri_max 8_192
+
   @doc """
   Whether a `resources/read` uri is served at all: listed by `resources/1`, or matched by a
   template `templates/1` returns. RFC 6570 level 1 plus reserved expansion, and nothing more;
@@ -185,23 +190,41 @@ defmodule BeamMCP.Catalog do
   not percent-decoded and not normalised. So a variable is held to what it may be read as,
   sent raw or percent-decoded once:
 
-    * `{var}` matches one non-empty segment. It does not match a run holding `/` or `\\`,
-      `%2F` or `%5C`, a control character (0x00 to 0x1F, 0x7F) or the percent-encoding of
-      one, and it does not match a dot segment: `.` or `..`, with `%2E` read as the dot. A
-      resource with an empty id is not one the template names.
+    * `{var}` matches one non-empty segment. It does not match a run holding `/`, `\\`, `?`
+      or `#`, raw or percent-encoded (`%2F`, `%5C`, `%3F`, `%23`), which end a path or a
+      host to a reader that parses the uri; and it does not match a dot segment: `.` or
+      `..`, with `%2E` read as the dot. A resource with an empty id is not one the template
+      names.
+    * A `{var}` in the authority of a template (after a scheme and `//`, before the next
+      `/`, `?` or `#`: `https://{tenant}.example.com/`) also does not match `:`, `@`, `[`
+      or `]`, raw or percent-encoded, which divide an authority into userinfo, host and
+      port.
     * `{+var}` matches one or more characters across segments. Reserved expansion carries
-      separators by definition, so `/`, `\\`, `..` and their encodings are matched and are
-      the reader's to decide. A control character or the percent-encoding of one is not.
+      separators by definition, so `/`, `\\`, `?`, `#`, `..` and their encodings are
+      matched and are the reader's to decide.
+    * Neither matches a control character or a line break, raw or percent-encoded: 0x00 to
+      0x1F, 0x7F, U+0080 to U+009F, U+2028, U+2029.
+    * No template matches a uri that is not UTF-8 once its percent-escapes are decoded
+      (`%C0%AF`, the two-byte form of `/` that UTF-8 forbids; `%FF`). A `%` that begins no
+      escape is itself.
+    * No template is tried on a uri longer than 8,192 bytes. One read costs the uri's length
+      for every template listed, so the length is what a client can multiply; a uri listed
+      by `resources/1` is read at any length.
+
+  A uri is served when any one template matches it, and the reader is handed the uri, not
+  the template: a reader that trusts `{id}` to be one segment must not also list a
+  `{+path}` whose matches reach the same uris.
 
   Until 1.0.2 `{var}` was any run of bytes without a raw `/`, and `{+var}` any bytes at all.
   What this does not do for a reader: a uri is decoded once here and a reader that decodes
-  twice (`%252F`) is not covered, nor is what a file system does with a name (a trailing dot
-  or space, a reserved device name).
+  twice (`%252F`) is not covered; a character that only looks like a dot or a separator, or becomes
+  one under Unicode normalisation (U+2024, U+FF0F), is plain text here; and what a file
+  system does with a name (a trailing dot or space, a reserved device name) is the reader's.
   """
   @spec readable?(module(), String.t()) :: boolean()
   def readable?(catalog, uri) when is_binary(uri) do
     Enum.any?(resources(catalog), &(&1.uri == uri)) or
-      (not control?(uri) and
+      (byte_size(uri) <= @template_uri_max and not control?(uri) and text?(uri) and
          Enum.any?(templates(catalog), &variables_match?(&1.uri_template, uri)))
   end
 
@@ -213,11 +236,57 @@ defmodule BeamMCP.Catalog do
   @varchar "(?:[A-Za-z0-9_]|%[0-9A-Fa-f]{2})"
   @claimed ~r/\A\{\+?#{@varchar}(?:\.?#{@varchar})*\}\z/
 
-  # A control character, or the percent-encoding of one. No variable of either kind matches
-  # one, so the question is asked of the whole uri, once, before any template is tried.
-  @control ~r/[\x00-\x1F\x7F]|%(?:[01][0-9A-Fa-f]|7[Ff])/
+  # A control character or a line break, or the percent-encoding of one: C0, DEL, C1 (U+0080
+  # to U+009F, which holds NEL), U+2028 and U+2029. No variable of either kind matches one,
+  # so the question is asked of the whole uri, once, before any template is tried. The
+  # expression reads bytes; a uri is UTF-8, where 0xC2 and 0xE2 only ever begin a character.
+  @control ~r/[\x00-\x1F\x7F]|\xC2[\x80-\x9F]|\xE2\x80[\xA8\xA9]|%(?:[01][0-9A-Fa-f]|7[Ff]|[Cc]2%[89][0-9A-Fa-f]|[Ee]2%80%[Aa][89])/
 
   defp control?(uri), do: Regex.match?(@control, uri)
+
+  # The same characters as they stand in text, for the uri once it is decoded.
+  @raw_control ~r/[\x00-\x1F\x7F]|\xC2[\x80-\x9F]|\xE2\x80[\xA8\xA9]/
+
+  # Is the uri UTF-8, as it stands and once its percent-escapes are decoded? `%C0%AF` is no
+  # character's encoding: it is the two-byte form of `/`, which UTF-8 forbids and a lenient
+  # decoder reads as the slash. No rule for a value sees a separator in it, so, like a
+  # control character, it is asked of the whole uri before any template is tried. Both
+  # forms are asked: a uri that is not UTF-8 as it stands can spell a character half raw and
+  # half escaped (0xC2 and then `%85`), which the expression above reads as neither, and the
+  # decoded form is asked for the control characters once more for the same reason. (No JSON
+  # string is such a uri; a host that calls `readable?/2` with bytes of its own may hold one.)
+  defp text?(uri) do
+    String.valid?(uri) and
+      case :binary.match(uri, "%") do
+        :nomatch ->
+          true
+
+        _found ->
+          decoded = uri |> unescaped([]) |> IO.iodata_to_binary()
+          String.valid?(decoded) and not Regex.match?(@raw_control, decoded)
+      end
+  end
+
+  # One pass: a `%` that begins no escape is itself, and what follows it is read from where
+  # it stands (rebuilt for each such `%`, a uri of them cost the square of its length).
+  defp unescaped(<<?%, a, b, rest::binary>> = from_percent, acc) do
+    case {hex(a), hex(b)} do
+      {high, low} when is_integer(high) and is_integer(low) ->
+        unescaped(rest, [acc, high * 16 + low])
+
+      _not_an_escape ->
+        <<?%, after_percent::binary>> = from_percent
+        unescaped(after_percent, [acc, ?%])
+    end
+  end
+
+  defp unescaped(<<byte, rest::binary>>, acc), do: unescaped(rest, [acc, byte])
+  defp unescaped(<<>>, acc), do: acc
+
+  defp hex(c) when c in ?0..?9, do: c - ?0
+  defp hex(c) when c in ?A..?F, do: c - ?A + 10
+  defp hex(c) when c in ?a..?f, do: c - ?a + 10
+  defp hex(_other), do: nil
 
   # ---- the matcher ----------------------------------------------------------------------
   #
@@ -252,21 +321,40 @@ defmodule BeamMCP.Catalog do
   @held 0b1000000
 
   @doc false
-  def template_matches?(template, uri), do: not control?(uri) and variables_match?(template, uri)
+  def template_matches?(template, uri),
+    do: not control?(uri) and text?(uri) and variables_match?(template, uri)
 
   defp variables_match?(template, uri) do
     tokens = template_tokens(template)
     walk(uri, tokens, Enum.map(tokens, fn _token -> 0 end), 1, %{})
   end
 
+  # A `{var}` is `:host` when what the template spells before it is a scheme, `//`, and
+  # nothing that ends an authority: it stands in the host, the port or the userinfo, where
+  # `:`, `@`, `[` and `]` divide one from another. (An expression before it is read as one
+  # letter: what a `{+var}` there may hold is not known, and the stricter rule is the safe
+  # one.)
+  @in_authority ~r/\A(?:[A-Za-z][A-Za-z0-9+.\-]*:)?\/\/[^\/?#\\]*\z/
+
   defp template_tokens(template) do
-    for piece <- String.split(template, @expression, include_captures: true), piece != "" do
-      case piece do
-        "{+" <> _ -> :reserved
-        "{" <> _ -> :segment
-        literal -> {:literal, byte_size(literal), literal_table(literal, 0, %{})}
-      end
-    end
+    pieces =
+      for piece <- String.split(template, @expression, include_captures: true),
+          piece != "",
+          do: piece
+
+    {tokens, _before} =
+      Enum.map_reduce(pieces, "", fn
+        "{+" <> _, before ->
+          {:reserved, before <> "v"}
+
+        "{" <> _, before ->
+          {if(Regex.match?(@in_authority, before), do: :host, else: :segment), before <> "v"}
+
+        literal, before ->
+          {{:literal, byte_size(literal), literal_table(literal, 0, %{})}, before <> literal}
+      end)
+
+    tokens
   end
 
   # For each byte of the literal, the bits of the places it stands at.
@@ -304,7 +392,7 @@ defmodule BeamMCP.Catalog do
 
   defp complete({:literal, size, _table}, state), do: state >>> (size - 1) &&& 1
   defp complete(:reserved, state), do: state
-  defp complete(:segment, state), do: state >>> 6 &&& 1
+  defp complete(segment, state) when segment in [:segment, :host], do: state >>> 6 &&& 1
 
   defp advance({:literal, _size, table}, state, may_begin, byte, _kind),
     do: (state <<< 1 ||| may_begin) &&& Map.get(table, byte, 0)
@@ -314,9 +402,13 @@ defmodule BeamMCP.Catalog do
   # A `{var}` and the byte at hand. A separator, raw or as the `%` that begins the encoding
   # of one, is taken by no state. The bytes after the `%` of a `%2E` carry the two "inside a
   # dot" bits along to the dot they spell, whatever else takes them.
-  defp advance(:segment, _state, _may_begin, _byte, :separator), do: 0
+  #
+  # A `{var}` in an authority is the same, and takes no mark of an authority either; to one
+  # anywhere else such a mark is a plain byte.
+  defp advance(_segment, _state, _may_begin, _byte, :separator), do: 0
+  defp advance(:host, _state, _may_begin, _byte, :authority_mark), do: 0
 
-  defp advance(:segment, state, may_begin, _byte, kind) do
+  defp advance(_segment, state, may_begin, _byte, kind) do
     inside = (state &&& (@in_first_dot ||| @in_second_dot)) <<< 1
     one = state &&& @one_dot
     past = if (state &&& (@two_dots ||| @held)) == 0, do: 0, else: @held
@@ -324,15 +416,24 @@ defmodule BeamMCP.Catalog do
     case kind do
       :dot -> inside ||| may_begin <<< 2 ||| one <<< 3 ||| past
       :encoded_dot -> inside ||| may_begin ||| one <<< 1 ||| past
-      :plain -> inside ||| past ||| if(may_begin == 1 or one != 0, do: @held, else: 0)
+      _plain -> inside ||| past ||| if(may_begin == 1 or one != 0, do: @held, else: 0)
     end
   end
 
   defp byte_kind(<<?., _::binary>>), do: :dot
-  defp byte_kind(<<c, _::binary>>) when c in [?/, ?\\], do: :separator
+  # `?` and `#` end a path or a host as `/` ends a segment: a `{var}` takes neither, raw or
+  # encoded. (The candidate for 1.0.2 took `%3F` and `%23`: a reader that decodes and then
+  # parses read a query or a fragment where the template spelled a path.)
+  defp byte_kind(<<c, _::binary>>) when c in [?/, ?\\, ??, ?#], do: :separator
+  defp byte_kind(<<c, _::binary>>) when c in [?:, ?@, ?[, ?]], do: :authority_mark
   defp byte_kind(<<?%, ?2, e, _::binary>>) when e in [?E, ?e], do: :encoded_dot
   defp byte_kind(<<?%, ?2, f, _::binary>>) when f in [?F, ?f], do: :separator
   defp byte_kind(<<?%, ?5, c, _::binary>>) when c in [?C, ?c], do: :separator
+  defp byte_kind(<<?%, ?2, ?3, _::binary>>), do: :separator
+  defp byte_kind(<<?%, ?3, f, _::binary>>) when f in [?F, ?f], do: :separator
+  defp byte_kind(<<?%, ?3, a, _::binary>>) when a in [?A, ?a], do: :authority_mark
+  defp byte_kind(<<?%, ?4, ?0, _::binary>>), do: :authority_mark
+  defp byte_kind(<<?%, ?5, b, _::binary>>) when b in [?B, ?b, ?D, ?d], do: :authority_mark
   defp byte_kind(_other), do: :plain
 
   # A byte left the states as they were. If any byte that no token is waiting for would too
@@ -375,7 +476,10 @@ defmodule BeamMCP.Catalog do
           for {byte, bits} <- table, (bits &&& 1) == 1, do: <<byte>>
 
         :segment when may_begin == 1 or state != 0 ->
-          [".", "/", "\\", "%"]
+          [".", "/", "\\", "%", "?", "#"]
+
+        :host when may_begin == 1 or state != 0 ->
+          [".", "/", "\\", "%", "?", "#", ":", "@", "[", "]"]
 
         _ ->
           []
@@ -385,14 +489,30 @@ defmodule BeamMCP.Catalog do
   end
 
   # The first `{...}` the matcher does not claim, or a bare brace outside any expression (not
-  # an expression, and not a literal a client can expand: RFC 6570 forbids it), or nil.
+  # an expression, and not a literal a client can expand: RFC 6570 forbids it), or a `%` in
+  # a literal that does not begin a percent-encoded octet, or nil.
+  #
+  # The `%` is asked of each literal by itself, as the matcher reads them. A literal ending
+  # in `%` or `%2` before a `{var}` let the value supply the rest of an escape the rules for
+  # a value never saw begin: `x://d/%{a}` matched `x://d/%2E%2E` and `x://d/%2Fetc`.
   @doc false
   def unclaimed_expression(template) do
     expressions = @expression |> Regex.scan(template) |> List.flatten()
-    literal = Regex.replace(@expression, template, "")
+    literals = String.split(template, @expression)
 
-    Enum.find(expressions, &(not Regex.match?(@claimed, &1))) ||
-      if String.contains?(literal, ["{", "}"]), do: "a brace outside any expression"
+    cond do
+      expression = Enum.find(expressions, &(not Regex.match?(@claimed, &1))) ->
+        expression
+
+      Enum.any?(literals, &String.contains?(&1, ["{", "}"])) ->
+        "a brace outside any expression"
+
+      Enum.any?(literals, &Regex.match?(~r/%(?![0-9A-Fa-f]{2})/, &1)) ->
+        "a % that does not begin a percent-encoded octet"
+
+      true ->
+        nil
+    end
   end
 
   @doc """
@@ -494,7 +614,24 @@ defmodule BeamMCP.Catalog do
       not is_list(caps.tools) ->
         {:error, "#{inspect(catalog)}.capabilities/0's :tools must be a list"}
 
-      not Enum.all?(caps.tools, &match?(%BeamMCP.ToolSpec{}, &1)) ->
+      not is_list(caps.resources) ->
+        {:error, "#{inspect(catalog)}.capabilities/0's :resources must be a list"}
+
+      not is_list(caps.prompts) ->
+        {:error, "#{inspect(catalog)}.capabilities/0's :prompts must be a list"}
+
+      true ->
+        with :ok <- validate_tools(catalog, caps.tools),
+             :ok <- validate_resources(catalog, caps.resources),
+             do: validate_prompts(catalog, caps.prompts)
+    end
+  end
+
+  # The tools list: ToolSpec structs only, each named by an atom no other tool has, each with
+  # an input schema enforced in full.
+  defp validate_tools(catalog, tools) do
+    cond do
+      not Enum.all?(tools, &match?(%BeamMCP.ToolSpec{}, &1)) ->
         {:error, "#{inspect(catalog)}.capabilities/0's :tools must all be %BeamMCP.ToolSpec{}"}
 
       # A TOOL'S NAME IS AN ATOM, AND NO TWO TOOLS SHARE ONE. Until 1.0.2 neither was
@@ -503,26 +640,19 @@ defmodule BeamMCP.Catalog do
       # first, so the first one's schema was enforced for both: a call the second schema
       # refuses was dispatched (measured on 1.0.1). Before the schema check, which reads the
       # name.
-      (kind = Enum.find_value(caps.tools, &bad_tool_name/1)) != nil ->
+      (kind = Enum.find_value(tools, &bad_tool_name/1)) != nil ->
         {:error, "#{inspect(catalog)}.capabilities/0's :tools carries #{kind}"}
 
-      (name = repeated_tool_name(caps.tools)) != nil ->
+      (name = repeated_tool_name(tools)) != nil ->
         {:error,
          "#{inspect(catalog)}.capabilities/0's :tools names the tool #{inspect(name)} more " <>
            "than once; a call is checked against the first of them"}
 
-      (bad = Enum.find_value(caps.tools, &unenforceable_schema/1)) != nil ->
+      (bad = Enum.find_value(tools, &unenforceable_schema/1)) != nil ->
         {:error, "#{inspect(catalog)}.capabilities/0's #{bad}"}
 
-      not is_list(caps.resources) ->
-        {:error, "#{inspect(catalog)}.capabilities/0's :resources must be a list"}
-
-      not is_list(caps.prompts) ->
-        {:error, "#{inspect(catalog)}.capabilities/0's :prompts must be a list"}
-
       true ->
-        with :ok <- validate_resources(catalog, caps.resources),
-             do: validate_prompts(catalog, caps.prompts)
+        :ok
     end
   end
 

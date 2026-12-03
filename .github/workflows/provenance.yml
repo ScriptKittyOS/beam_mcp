@@ -68,6 +68,10 @@ on:
         type: choice
         options: [sign, check-only]
         default: sign
+      signature_ref:
+        description: "check-only: the git ref whose run attested the signature; empty is the release's tag"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -171,6 +175,7 @@ jobs:
           set -euo pipefail
           gh attestation verify "beam_mcp-${VERSION}.tar" --repo "${GITHUB_REPOSITORY}" \
             --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml" \
+            --source-ref "${GITHUB_REF}" --source-digest "${GITHUB_SHA}" \
             --predicate-type https://cyclonedx.org/bom
       # docs/provenance.md tells a consumer to fetch the SBOM this way; this step is that
       # command, run, and its result compared with the file this run generated.
@@ -184,12 +189,21 @@ jobs:
           mkdir -p fetched && cd fetched
           gh attestation download "../beam_mcp-${v}.tar" --repo "${GITHUB_REPOSITORY}" --predicate-type https://cyclonedx.org/bom
           jq -S . "../beam_mcp-${v}.cdx.json" > generated.json
+          # The download is every SBOM attestation stored for the digest, whoever made it:
+          # each is verified by itself before it is read, and one not made by this run is
+          # not read at all.
           found=no
           while IFS= read -r line; do
-            printf '%s' "$line" | jq -r '.dsseEnvelope.payload' | base64 -d | jq -S '.predicate' > candidate.json
+            printf '%s\n' "$line" > one.bundle.jsonl
+            said=$(gh attestation verify "../beam_mcp-${v}.tar" --repo "${GITHUB_REPOSITORY}" --bundle one.bundle.jsonl \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml" \
+              --source-ref "${GITHUB_REF}" --source-digest "${GITHUB_SHA}" \
+              --predicate-type https://cyclonedx.org/bom 2>&1 < /dev/null) \
+              || { echo "not read, it does not verify as this run's: $(printf '%s' "${said}" | tail -1)"; continue; }
+            jq -r '.dsseEnvelope.payload' one.bundle.jsonl | base64 -d | jq -S '.predicate' > candidate.json
             if cmp -s candidate.json generated.json; then found=yes; fi
           done < <(cat sha256:*.jsonl)
-          [ "$found" = yes ] || { echo "FAIL: no downloaded SBOM attestation carries the document this run generated"; exit 1; }
+          [ "$found" = yes ] || { echo "FAIL: no downloaded SBOM attestation that verifies as this run's carries the document this run generated"; exit 1; }
           echo "the downloaded SBOM predicate equals the generated document"
       - name: verify the attestation against the tarball this run built
         env:
@@ -198,8 +212,13 @@ jobs:
         run: |
           set -euo pipefail
           gh --version
+          # `--signer-workflow` names a file, at any ref; `--source-ref` holds the attestation
+          # to the ref this run is on, so one made for the same digest by a run on another
+          # ref does not pass in this one's place. A ref is a name; `--source-digest` holds
+          # it to the commit this run is on as well (GitHub CLI 2.68 or newer).
           gh attestation verify "beam_mcp-${VERSION}.tar" --repo "${GITHUB_REPOSITORY}" \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml"
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml" \
+            --source-ref "${GITHUB_REF}" --source-digest "${GITHUB_SHA}"
       - name: verify the attestation against the bytes hex.pm serves for this version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -231,7 +250,8 @@ jobs:
             exit 0
           fi
           gh attestation verify "published-${v}.tar" --repo "${GITHUB_REPOSITORY}" \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml"
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml" \
+            --source-ref "${GITHUB_REF}" --source-digest "${GITHUB_SHA}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tarball-${{ steps.build.outputs.version }}
@@ -364,6 +384,8 @@ jobs:
       - name: the release signature, fetched and checked as docs/provenance.md says
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNED_HERE: ${{ needs.sign.result == 'success' }}
+          SIGNATURE_REF: ${{ inputs.signature_ref }}
         run: |
           set -euo pipefail
           gh api "repos/${GITHUB_REPOSITORY}/attestations/sha256:${SHA256}?per_page=100" \
@@ -373,13 +395,35 @@ jobs:
           n=$(grep -c . signature.bundle.jsonl || true)
           [ "${n}" -ge 1 ] || { echo "FAIL: no release-signature attestation for ${TARBALL}"; exit 1; }
           echo "${n} release-signature attestation(s) for ${TARBALL}"
+          # The ref whose run attested the signature: this run's own when it signed, the
+          # release's tag when it only checks (or the ref given, for the one release signed
+          # after its tag by a run on a branch).
+          if [ "${SIGNED_HERE}" = "true" ]; then SOURCE_REF="${GITHUB_REF}"; else SOURCE_REF="${SIGNATURE_REF:-refs/tags/v${VERSION}}"; fi
+          # And the commit: this run's own when it signed. When it only checks a release's
+          # tag, the commit that tag names (an annotated tag, read from the remote); for a
+          # ref given by hand there is no commit to name, and the ref alone is held.
+          SOURCE_COMMIT=()
+          if [ "${SIGNED_HERE}" = "true" ]; then
+            SOURCE_COMMIT=(--source-digest "${GITHUB_SHA}")
+          elif [ -z "${SIGNATURE_REF}" ]; then
+            c=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}" "refs/tags/v${VERSION}^{}" | cut -f1)
+            [[ "${c}" =~ ^[0-9a-f]{40}$ ]] || { echo "FAIL: no annotated tag v${VERSION} on the remote"; exit 1; }
+            SOURCE_COMMIT=(--source-digest "${c}")
+          fi
           gh attestation verify "${TARBALL}" --repo "${GITHUB_REPOSITORY}" --bundle signature.bundle.jsonl \
             --predicate-type "${PREDICATE_TYPE}" \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml"
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance.yml" \
+            --source-ref "${SOURCE_REF}" "${SOURCE_COMMIT[@]}"
+          # `elixir` is given nothing to read: inside this loop its standard input is the
+          # list, and on OTP 27 the VM took the rest of it, so one bundle was checked and the
+          # loop ended (measured; not on the OTP pinned above). The count is held as well.
           i=0
           while IFS= read -r bundle; do
             i=$((i + 1))
-            printf '%s' "${bundle}" | jq -r '.dsseEnvelope.payload' | base64 -d | jq '.predicate' > "signature-${i}.json"
-            elixir tools/release_signature.exs verify "${TARBALL}" "signature-${i}.json" \
-              --package "${PACKAGE}" --version "${VERSION}"
+            # The statement as it was attested, to the tool that refuses a repeated key:
+            # jq taking the predicate out in between kept the last of two and said nothing.
+            printf '%s' "${bundle}" | jq -r '.dsseEnvelope.payload' | base64 -d > "signature-${i}.statement.json"
+            elixir tools/release_signature.exs verify "${TARBALL}" "signature-${i}.statement.json" \
+              --package "${PACKAGE}" --version "${VERSION}" --attested < /dev/null
           done < signature.bundle.jsonl
+          [ "${i}" = "${n}" ] || { echo "FAIL: ${i} of ${n} release-signature attestation(s) were checked"; exit 1; }

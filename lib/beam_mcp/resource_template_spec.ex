@@ -13,9 +13,12 @@ defmodule BeamMCP.ResourceTemplateSpec do
   `{var}` matches one non-empty segment, `{+var}` matches across segments; no other
   expression is claimed, and a template carrying one -- or a bare brace -- is refused by
   `BeamMCP.Catalog.validate/1`. The uri is matched and handed to the reader as the client
-  sent it, undecoded, so `{var}` does not match a separator, a dot segment or a control
-  character, raw or percent-encoded, and `{+var}` does not match a control character; the
-  whole rule, and what it leaves to the reader, is on `BeamMCP.Catalog.readable?/2`. It lives in the catalog's `resources:` list beside
+  sent it, undecoded, so `{var}` does not match a separator, a dot segment, a raw `?` or `#`,
+  or a line break or control character, raw or percent-encoded, and `{+var}` does not match
+  a line break or control character. A literal `%` in a template begins a percent-encoded
+  byte or the template is refused, and no template is tried against a uri over 8,192 bytes.
+  The whole rule, and what it leaves to the reader, is on `BeamMCP.Catalog.readable?/2`. It
+  lives in the catalog's `resources:` list beside
   `BeamMCP.ResourceSpec` entries -- one list, two structs -- so the catalog contract gains no
   key.
   """

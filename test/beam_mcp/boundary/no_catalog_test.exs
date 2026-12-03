@@ -92,7 +92,7 @@ defmodule BeamMCP.Boundary.NoCatalogTest do
   @dotted ~w(__struct__ allowed_origins allowlisted ancestor authorize authorize_body bucket
     catalog classes collector command_class companion connection_timeout coverage description dfnum dispatch
     dispatch_opts edges entries external from id idom input_schema kind kinds label labels level
-    macro max_duration_ms method mode module_ids name no_beam no_debug_info nodes parent
+    macro max_duration_ms mode module_ids name no_beam no_debug_info nodes parent
     provenance read_timeout schema_version semi server server_name server_opts session shutdown? sign sources
     supported_versions to tools tools_cache_scope tools_ttl_ms ungrouped ungrouped_calls
     unreadable unresolved weight window
@@ -131,8 +131,8 @@ defmodule BeamMCP.Boundary.NoCatalogTest do
              {{BeamMCP.Transport.HTTP, :answer, 2}, :handle_message, 2},
              {{BeamMCP.Transport.HTTP, :answer, 2}, :new, 1},
              {{BeamMCP.Transport.Stdio, :answer, 3}, :handle_message, 2},
-             {{BeamMCP.Transport.Stdio, :loop, 2}, :shutdown?, 1},
-             {{BeamMCP.Transport.Stdio, :run, 1}, :new, 1}
+             {{BeamMCP.Transport.Stdio, :run, 1}, :new, 1},
+             {{BeamMCP.Transport.Stdio, :serve, 3}, :shutdown?, 1}
            ],
            "calls through a variable module:\n  " <> Enum.map_join(named, "\n  ", &inspect/1)
 

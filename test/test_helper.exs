@@ -76,9 +76,25 @@ release_signature? =
 if pq_required == "all" and not release_signature?,
   do: raise("PQ_TLS_REQUIRED=all and ML-DSA-87 does not verify in :crypto here: refused")
 
+# `:gpg` (the page's tag check, run on tags planted under keys made for the test) needs
+# GnuPG and git on the path. Required on the box leg with the rest.
+gpg? = System.find_executable("gpg") != nil and System.find_executable("git") != nil
+
+if pq_required == "all" and not gpg?,
+  do: raise("PQ_TLS_REQUIRED=all and no gpg command is found: refused")
+
+# `:jq` (the page's blocks, run with the tools they call planted) needs jq on the path,
+# as the blocks themselves do. Required on the box leg with the rest.
+jq? = System.find_executable("jq") != nil
+
+if pq_required == "all" and not jq?,
+  do: raise("PQ_TLS_REQUIRED=all and no jq command is found: refused")
+
 ExUnit.start(
   exclude:
     if(cover?, do: [:hot_reload], else: []) ++
+      if(gpg?, do: [], else: [:gpg]) ++
+      if(jq?, do: [], else: [:jq]) ++
       if(release_signature?, do: [], else: [:release_signature]) ++
       if(pq_tls?, do: [], else: [:pq_tls]) ++
       if(pq_tls_cnsa?, do: [], else: [:pq_tls_cnsa]) ++

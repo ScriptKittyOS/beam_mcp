@@ -119,14 +119,15 @@ defmodule BeamMCP.ThreatModelTest do
              "the handling process's heap reached #{div(heap_bytes, 1_048_576)} MiB"
     end
 
-    test "over stdio a line nested past the bound is refused by name, and the loop keeps going" do
+    # From 1.0.2 a line the decoder refuses part-way ends the reading: what it held past the
+    # refusal went unread here, and a reader in front may have read it as something.
+    test "over stdio a line nested past the bound is refused by name, and nothing after it is read" do
       max = BeamMCP.JSON.max_depth()
       deep = String.duplicate("[", max + 1) <> String.duplicate("]", max + 1)
       ping = ~s({"jsonrpc":"2.0","id":2,"method":"ping"})
-      [first, second] = drive_stdio(deep <> "\n" <> ping <> "\n") |> lines()
-      assert %{"error" => %{"code" => -32_600, "message" => message}} = first
-      assert message =~ "nests deeper than #{max} levels"
-      assert second["id"] == 2
+      [only] = drive_stdio(deep <> "\n" <> ping <> "\n") |> lines()
+      assert %{"error" => %{"code" => -32_600, "message" => message}, "id" => nil} = only
+      assert message == "Request body nests deeper than #{max} levels; reading stops here"
     end
 
     test "brackets inside a string are text, escaped quotes do not end the string, and siblings do not add up" do
@@ -223,12 +224,12 @@ defmodule BeamMCP.ThreatModelTest do
       end
     end
 
-    test "over stdio a line with a repeated key is -32600 naming the key, and the loop keeps going" do
+    test "over stdio a line with a repeated key is -32600 naming the key, and nothing after it is read" do
       ping = ~s({"jsonrpc":"2.0","id":2,"method":"ping"})
-      [first, second] = drive_stdio(@dup <> "\n" <> ping <> "\n") |> lines()
-      assert %{"error" => %{"code" => -32_600, "message" => message}} = first
+      [only] = drive_stdio(@dup <> "\n" <> ping <> "\n") |> lines()
+      assert %{"error" => %{"code" => -32_600, "message" => message}, "id" => nil} = only
       assert message =~ ~s(duplicate key "name")
-      assert second["id"] == 2
+      assert String.ends_with?(message, "; reading stops here")
     end
 
     test "the decoder names the first repeated key at any depth, and admits equal keys in different objects" do
@@ -299,6 +300,25 @@ defmodule BeamMCP.ThreatModelTest do
       end
     end
 
+    # A body that repeats a key is read a second time, to name the key and to answer "not
+    # JSON" first if it is not. The first read's terms are garbage by then, so the heap is
+    # the larger of two reads and not their sum. Measured on the 1.0.2 candidate, OTP 28: 52
+    # MiB where the same body without the repeat needed 48, and 49 MiB where it needed 30;
+    # 38 ms for 21 and 120 ms for 34. The repeat is put last, so the first read is whole.
+    test "a body that repeats a key is read twice, and inside the same heap" do
+      strings = "[" <> Enum.join(List.duplicate(~s("a"), 262_100), ",") <> "]"
+      keys = Enum.map_join(1..120_000, ",", &~s("#{Integer.to_string(&1, 36)}":0))
+
+      for inner <- [~s("a":) <> strings, keys] do
+        body = "{" <> inner <> ~s(,"-":0,"-":0})
+        assert byte_size(body) <= @cap and byte_size(body) > @cap - 65_536
+        assert {:error, {:duplicate_key, "-"}} = BeamMCP.JSON.decode(body)
+
+        assert answered_within?(body, 64),
+               "a repeated key at the end of a full body passed 64 MiB"
+      end
+    end
+
     test "the repeated-key rule holds in the reader that holds a body once" do
       # A repeat among many keys, in the last object of a large body: found, and named.
       many = Enum.map_join(1..50_000, ",", &~s("k#{&1}":#{&1}))
@@ -340,7 +360,7 @@ defmodule BeamMCP.ThreatModelTest do
       assert {:ok, %{"a" => 1}} = BeamMCP.JSON.decode(~s({"a":1}) <> " \n\t\r")
       assert {:ok, %{"a" => 1}} = BeamMCP.JSON.decode(" \n\t\r" <> ~s({"a":1}))
 
-      for tail <- ["x", "{}", ",", "\v", "\f", <<0>>, <<0xC2, 0xA0>>, "﻿", "//"] do
+      for tail <- ["x", "{}", ",", "\v", "\f", <<0>>, <<0xC2, 0xA0>>, "\uFEFF", "//"] do
         assert {:error, _} = BeamMCP.JSON.decode(~s({"a":1}) <> tail), inspect(tail)
         assert {:error, _} = BeamMCP.JSON.decode(~s({"a":1} ) <> tail), inspect(tail)
       end
@@ -380,7 +400,7 @@ defmodule BeamMCP.ThreatModelTest do
         ~s(1e999),
         ~s({'a':1}),
         ~s({a:1}),
-        "﻿{}",
+        "\uFEFF{}",
         # A lone surrogate, either half, and a raw control byte in a string.
         ~S("\ud800"),
         ~S("\udc00x"),
@@ -411,13 +431,18 @@ defmodule BeamMCP.ThreatModelTest do
     # Whether the body decodes in a process whose heap may not pass `mib` MiB. The body is
     # one binary held outside the heap and the value is not sent back, so the heap measured
     # is the reader's own.
-    defp decoded_within?(body, mib) do
+    defp decoded_within?(body, mib), do: within?(body, mib, &match?({:ok, _}, &1))
+
+    # The same for a body the reader refuses: it answered, and was not killed for its heap.
+    defp answered_within?(body, mib), do: within?(body, mib, &match?({:error, _}, &1))
+
+    defp within?(body, mib, expected?) do
       parent = self()
       words = div(mib * 1_048_576, :erlang.system_info(:wordsize))
 
       {pid, ref} =
         :erlang.spawn_opt(
-          fn -> send(parent, {:decoded, self(), match?({:ok, _}, BeamMCP.JSON.decode(body))}) end,
+          fn -> send(parent, {:decoded, self(), expected?.(BeamMCP.JSON.decode(body))}) end,
           [:monitor, max_heap_size: %{size: words, kill: true, error_logger: false}]
         )
 
@@ -510,12 +535,13 @@ defmodule BeamMCP.ThreatModelTest do
       assert message == "Request body carries a number longer than 1024 characters"
     end
 
-    test "over stdio it is -32600 naming the bound, and the loop keeps going" do
+    test "over stdio it is -32600 naming the bound, and nothing after it is read" do
       ping = ~s({"jsonrpc":"2.0","id":2,"method":"ping"})
-      [first, second] = drive_stdio(@long_number <> "\n" <> ping <> "\n") |> lines()
-      assert %{"error" => %{"code" => -32_600, "message" => message}} = first
-      assert message == "Request body carries a number longer than 1024 characters"
-      assert second["id"] == 2
+      [only] = drive_stdio(@long_number <> "\n" <> ping <> "\n") |> lines()
+      assert %{"error" => %{"code" => -32_600, "message" => message}, "id" => nil} = only
+
+      assert message ==
+               "Request body carries a number longer than 1024 characters; reading stops here"
     end
   end
 
@@ -559,27 +585,31 @@ defmodule BeamMCP.ThreatModelTest do
 
       assert %{
                "error" =>
-                 %{"code" => -32_700, "message" => "Parse error: body is not valid JSON"} = err
+                 %{
+                   "code" => -32_700,
+                   "message" => "Parse error: body is not valid JSON; reading stops here"
+                 } = err
              } = first
 
       refute Map.has_key?(err, "data")
       refute inspect(first) =~ "SECRET"
     end
 
-    test "a line past the frame bound is refused once, its tail discarded to the newline, and the next line answered" do
+    # What a line held past the bound went unread, so from 1.0.2 it is the last thing read.
+    test "a line past the frame bound is refused once, and nothing after it is read" do
       long = String.duplicate("x", 1_048_577) <> " SECRET=3"
       ping = ~s({"jsonrpc":"2.0","id":2,"method":"ping"})
-      [first, second] = drive_stdio(long <> "\n" <> ping <> "\n") |> lines()
+      [only] = drive_stdio(long <> "\n" <> ping <> "\n") |> lines()
 
       assert %{
                "error" => %{
                  "code" => -32_600,
-                 "message" => "Request line exceeds 1048576 bytes"
-               }
-             } = first
+                 "message" => "Request line exceeds 1048576 bytes; reading stops here"
+               },
+               "id" => nil
+             } = only
 
-      refute inspect(first) =~ "SECRET"
-      assert second["id"] == 2
+      refute inspect(only) =~ "SECRET"
     end
   end
 
@@ -729,7 +759,9 @@ defmodule BeamMCP.ThreatModelTest do
       [only] = drive_stdio(exact <> "\n") |> lines()
       assert only["id"] == 2
       [refused] = drive_stdio(pad.(1_048_577 - base) <> "\n") |> lines()
-      assert refused["error"]["message"] == "Request line exceeds 1048576 bytes"
+
+      assert refused["error"]["message"] ==
+               "Request line exceeds 1048576 bytes; reading stops here"
     end
 
     test "a header line of a legacy Content-Length block is bounded like any line, and refused by name past it" do

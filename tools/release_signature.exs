@@ -7,6 +7,7 @@
 #
 #     elixir tools/release_signature.exs verify PACKAGE-VERSION.tar SIGNATURE.json
 #                                               --package NAME --version VERSION [--require SCHEMES]
+#                                               [--attested]
 #     elixir tools/release_signature.exs statement PACKAGE-VERSION.tar --against STATEMENT.txt
 #     elixir tools/release_signature.exs sign PACKAGE-VERSION.tar PACKAGE VERSION OUT.json [--keys DIR]
 #
@@ -29,6 +30,14 @@
 # every character outside printable ASCII as an escape. Until 1.0.2 a `key` holding a line
 # break put a second line on the terminal, and that line could read `verified:`.
 # The document is at most 65,536 bytes (a real one is under 8,000).
+#
+# --attested says SIGNATURE.json is the statement an attestation carries (the DSSE payload,
+# Base64-decoded: an in-toto statement), and the signature document is its `predicate`. A
+# consumer gets the document that way, and a tool that takes the predicate out first (`jq
+# '.predicate'`, as the page on verifying a release said until 1.0.2) keeps the last of two
+# equal keys and says nothing: this tool, which refuses a document that repeats a key, was
+# handed one that no longer did. Given the statement's own bytes it refuses a repeat anywhere
+# in them.
 #
 # `statement` is for a reader who checked the signatures with another implementation (OpenSSL,
 # as the page on verifying a release shows) and holds the statement those signatures are over. It holds that
@@ -76,7 +85,14 @@ defmodule ReleaseSignature do
   @max_document 65_536
 
   def main(["verify", tarball, json | rest]) do
-    opts = options(rest, require: :string, keys: :string, package: :string, version: :string)
+    opts =
+      options(rest,
+        require: :string,
+        keys: :string,
+        package: :string,
+        version: :string,
+        attested: :boolean
+      )
 
     wanted =
       case {opts[:package], opts[:version]} do
@@ -99,7 +115,7 @@ defmodule ReleaseSignature do
     keys = Keyword.get(opts, :keys, default_keys())
     bytes = read(tarball)
     {sha256, sha512} = digests(bytes)
-    doc = document(json)
+    doc = document(json, Keyword.get(opts, :attested, false))
 
     # Authenticate first, parse after. The statement in the document must name these bytes by
     # both digests and be signed; only then is anything read from inside the tarball. Its
@@ -291,11 +307,51 @@ defmodule ReleaseSignature do
     end
   end
 
-  defp document(json) do
-    case json |> read(@max_document) |> Jason.decode() do
-      {:ok, %{} = doc} -> doc
-      _ -> fail("NOT VERIFIED: #{show(json)} is not a signature document")
+  defp document(json, attested?) do
+    case json |> read(@max_document) |> decode_once() do
+      {:ok, %{"predicate" => %{} = doc}} when attested? ->
+        doc
+
+      {:ok, _not_a_statement} when attested? ->
+        fail(
+          "NOT VERIFIED: #{show(json)} is not the statement of an attestation that carries " <>
+            "a signature document"
+        )
+
+      {:ok, %{} = doc} ->
+        doc
+
+      :repeated ->
+        fail(
+          "NOT VERIFIED: #{show(json)} repeats a key; a signature document says each thing once"
+        )
+
+      _ ->
+        fail("NOT VERIFIED: #{show(json)} is not a signature document")
     end
+  end
+
+  # JSON does not say which of two equal keys a reader takes, and readers differ. Until 1.0.2
+  # this was Jason, which keeps one and says nothing, so a document could show one statement
+  # or signature to another reader and have a different one checked here. OTP's `:json` hands
+  # over an object's pairs before they are a map: a repeat is seen there, at any depth, and
+  # the document is refused.
+  defp decode_once(text) do
+    finish = fn pairs, outer ->
+      map = Map.new(pairs)
+      if map_size(map) == length(pairs), do: {map, outer}, else: throw(:repeated_key)
+    end
+
+    # After the document, JSON's own white space and nothing else: space, tab, line feed,
+    # carriage return. `String.trim/1` decided this until 1.0.2 and takes Unicode's, so a
+    # form feed or a no-break space after the document was a document here and not JSON to
+    # the next reader.
+    case :json.decode(text, :ok, %{object_finish: finish, null: nil}) do
+      {doc, :ok, rest} -> if rest =~ ~r/\A[ \t\n\r]*\z/, do: {:ok, doc}, else: :error
+    end
+  catch
+    :throw, :repeated_key -> :repeated
+    _kind, _reason -> :error
   end
 
   defp name?(text), do: text =~ ~r/\A[a-z][a-z0-9_]{0,63}\z/
@@ -429,11 +485,16 @@ defmodule ReleaseSignature do
     end
   end
 
+  # A list that names nothing is no policy: an unset shell variable gives one. The signer
+  # refuses it too (`{:require, :invalid}`); here it is said as what it is, a usage error.
   defp parse_require(text) do
-    text
-    |> String.split(",", trim: true)
-    |> Enum.map(fn name ->
-      @schemes[String.trim(name)] || usage("--require: unknown scheme #{show(name)}")
+    names =
+      text |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+
+    if names == [], do: usage("--require names no scheme: mldsa87, ecdsa_p384_sha384 or both")
+
+    Enum.map(names, fn name ->
+      @schemes[name] || usage("--require: unknown scheme #{show(name)}")
     end)
   end
 

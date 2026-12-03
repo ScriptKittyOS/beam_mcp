@@ -242,7 +242,15 @@ defmodule BeamMCP.ResourcesTest do
             "x://a/{id:3}",
             "x://a/{id*}",
             "x://a/{}",
-            "x://a/{+}"
+            "x://a/{+}",
+            # A `%` in a literal begins a percent-encoded octet or the literal is not one a
+            # client can expand. Left bare before a variable it let a value begin inside an
+            # escape: `x://d/%{a}` matched `x://d/%2E%2E` and `x://d/%2Fetc`.
+            "x://d/%{a}",
+            "x://d/%2{a}",
+            "x://d/{a}%",
+            "x://d/100%/{a}",
+            "x://d/%zz/{a}"
           ] do
         mod = Module.concat(__MODULE__, "T#{:erlang.phash2(bad)}")
 
@@ -551,13 +559,80 @@ defmodule BeamMCP.ResourcesTest do
             "...",
             "..a",
             "a..",
-            "?x=1&y=2",
-            "a:b@c"
+            "x=1&y=2",
+            "a:b@c",
+            "caf%C3%A9"
           ] do
         uri = "injected://only-here/by-id/" <> id
         r = call(s, "resources/read", %{"uri" => uri})
         assert [%{"uri" => ^uri}] = r["result"]["contents"], inspect(id)
       end
+    end
+
+    # A raw `?` or `#` ends the path: what follows is a query or a fragment to a reader that
+    # parses the uri, so the template's own literal after the variable would be read out of
+    # the path. Until 1.0.2 both were matched, and a test in this file said so.
+    test "{var} does not match a raw ? or #" do
+      s = state(Injected)
+
+      for uri <- [
+            "injected://only-here/by-id/?x=1&y=2",
+            "injected://only-here/by-id/a#b",
+            "injected://only-here/secret.key#.txt",
+            "injected://only-here/secret.key?.txt"
+          ] do
+        r = call(s, "resources/read", %{"uri" => uri})
+        assert r["error"]["code"] == -32_602, uri
+      end
+    end
+
+    # One read costs the uri's length for every template listed. The uri is the client's and
+    # the templates multiply it: 1 MB of dots took 234 ms against one template and 6.6 s
+    # against thirty (measured on the 1.0.2 candidate before this bound). No template is
+    # tried on a uri longer than 8,192 bytes; a listed uri of any length is still read.
+    test "a uri over 8,192 bytes matches no template, and the bound is exact" do
+      s = state(Injected)
+      head = "injected://only-here/tree/"
+      at = head <> String.duplicate("a", 8_192 - byte_size(head))
+      over = at <> "a"
+
+      assert [%{"uri" => ^at}] = call(s, "resources/read", %{"uri" => at})["result"]["contents"]
+      assert call(s, "resources/read", %{"uri" => over})["error"]["code"] == -32_602
+      refute Catalog.readable?(Injected, over)
+    end
+
+    test "a 1 MB uri costs a read nothing a template multiplies" do
+      mod = Module.concat(__MODULE__, "ManyTemplates")
+
+      Module.create(
+        mod,
+        quote do
+          def capabilities do
+            templates =
+              for i <- 1..30 do
+                %ResourceTemplateSpec{
+                  uri_template: "repo://{owner}/{repo}/kind#{i}/{id}",
+                  name: "t#{i}"
+                }
+              end
+
+            %{tools: [], resources: templates, prompts: []}
+          end
+
+          def read_resource(uri), do: {:ok, [%{uri: uri, text: ""}]}
+        end,
+        Macro.Env.location(__ENV__)
+      )
+
+      assert Catalog.validate(mod) == :ok
+      uri = "repo://" <> String.duplicate(".", 1_000_000)
+
+      {:reductions, before} = Process.info(self(), :reductions)
+      refute Catalog.readable?(mod, uri)
+      {:reductions, later} = Process.info(self(), :reductions)
+
+      # Thirty walks of a megabyte were tens of millions of reductions.
+      assert later - before < 100_000, "#{later - before} reductions"
     end
 
     test "{+var} crosses segments, dot segments included, and refuses control characters, raw or percent-encoded" do
