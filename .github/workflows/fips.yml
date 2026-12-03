@@ -180,6 +180,15 @@ jobs:
           mix local.rebar --force
           mix deps.get
           MIX_ENV=test mix compile
+          # tools/release_signature.exs installs its pinned signer from hex.pm through
+          # Mix.install, and its tests run here where ML-DSA-87 works. In FIPS mode Hex cannot
+          # reach hex.pm on this provider (its TLS options are refused, insufficient_crypto_support,
+          # measured on this workflow's 3.5.9 rows), and an install made once is reused without
+          # asking hex.pm (measured). So it is made here, FIPS mode off. With no command the tool
+          # exits 2, after the install; anything else is a failure.
+          status=0
+          elixir tools/release_signature.exs > "$RUNNER_TEMP/release_signature_install.out" 2>&1 || status=$?
+          if [ "$status" != 2 ]; then cat "$RUNNER_TEMP/release_signature_install.out"; echo "FAIL: the tool's install exited $status, not 2"; exit 1; fi
 
       # OpenSSL's own client, for the post-quantum TLS tests' independent check: this job's 3.5.9
       # command, through a wrapper so its library path reaches only it.
