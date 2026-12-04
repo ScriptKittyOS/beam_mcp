@@ -7,9 +7,10 @@
 #
 #     elixir tools/release_signature.exs verify PACKAGE-VERSION.tar SIGNATURE.json
 #                                               --package NAME --version VERSION [--require SCHEMES]
-#                                               [--attested]
+#                                               [--attested] [--revocations FILE | --offline]
 #     elixir tools/release_signature.exs statement PACKAGE-VERSION.tar --against STATEMENT.txt
 #     elixir tools/release_signature.exs sign PACKAGE-VERSION.tar PACKAGE VERSION OUT.json [--keys DIR]
+#     elixir tools/release_signature.exs revocations-sign SEQUENCE OUT.json [--revoke KEY]... [--keys DIR]
 #
 # `verify` is the consumer's command. It holds the document's statement to the tarball's own two
 # digests and checks the signatures under the public keys in release-keys/ beside this script
@@ -51,6 +52,37 @@
 # the statement's SHA-384 as DIGEST), and writes the JSON only after both signatures verify
 # under the published keys.
 #
+# REVOKED KEYS. A release key believed compromised is named in the revocation list, which
+# `verify` fetches from REVOCATIONS_URL below each time it runs, checks, and holds the release's
+# keys against: a release that verified under a revoked key is NOT VERIFIED. A key deleted from
+# release-keys/ reaches a reader only with the next release (the tool and keys of the release a
+# page names are the ones it runs); the list reaches every run of this tool from 1.1.0 on.
+#
+#   The list is a signature document like a release's, over three kinds of line, each ending
+#   in one LF: "beam_mcp release-key revocations v1", then "sequence N" (N from 1, no leading
+#   zero), then one "revoked sha256:<64 hex>" for each revoked key, in ascending order. Both
+#   keys of one set sign it: the release keys (release-keys/*.pem) or the standby pair
+#   (release-keys/standby/*.pem, which signs no release: the standby keys are not read by any
+#   other command). A set does not sign a list that revokes one of its own keys: a list that
+#   does is refused, so a key cannot clear itself by revoking its partner.
+#
+#   A list older than one this machine has seen is refused: the highest sequence checked is
+#   kept in $XDG_CACHE_HOME/beam_mcp/revocations-sequence (~/.cache when that is unset), so a
+#   list served from before a revocation is not taken for the current one. With no home
+#   directory there is nothing to keep it in, and only the list's own signatures hold.
+#
+#   If the list cannot be fetched, or does not verify, the release is NOT VERIFIED. A reader
+#   who fetched the list some other way passes it with --revocations FILE (the same checks).
+#   --offline checks no list, and the verdict line says so: the signatures verify, and nothing
+#   says their keys are still trusted. --revocations-url names another place to fetch from;
+#   the list is signed, so the place is not trusted, but a place that serves an old list can
+#   hide a revocation from a machine that has not seen a newer one.
+#
+#   `revocations-sign` makes a list, with credentials for one set's KMS keys in the
+#   environment (RELEASE_KEY_MLDSA87 and RELEASE_KEY_P384 naming them, as for `sign`). It
+#   refuses unless KMS's two public keys are one set in release-keys/, and unless that set is
+#   not among the keys the list revokes.
+#
 # THE STATEMENT is five lines of ASCII, each ending in one LF:
 #
 #     beam_mcp release statement v1
@@ -78,6 +110,11 @@ defmodule ReleaseSignature do
   alias BeamMCP.Signer.{ECDSAP384, KMS, MLDSA87, Verify}
 
   @format "beam_mcp release statement v1"
+  @revocations_format "beam_mcp release-key revocations v1"
+  @revocations_url "https://raw.githubusercontent.com/ScriptKittyOS/beam_mcp/release-key-revocations/revocations.json"
+  # A list is a signature document and the fingerprints it revokes: 65,536 bytes holds hundreds.
+  @max_list 65_536
+  @both [:mldsa87, :ecdsa_p384_sha384]
   @schemes %{"mldsa87" => :mldsa87, "ecdsa_p384_sha384" => :ecdsa_p384_sha384}
   @kinds %{mldsa87: :ml_dsa_87, ecdsa_p384_sha384: :ecdsa_p384}
   @env %{mldsa87: "RELEASE_KEY_MLDSA87", ecdsa_p384_sha384: "RELEASE_KEY_P384"}
@@ -91,8 +128,14 @@ defmodule ReleaseSignature do
         keys: :string,
         package: :string,
         version: :string,
-        attested: :boolean
+        attested: :boolean,
+        revocations: :string,
+        revocations_url: :string,
+        offline: :boolean
       )
+
+    if opts[:offline] && (opts[:revocations] || opts[:revocations_url]),
+      do: usage("--offline checks no revocation list; it takes no --revocations or URL")
 
     wanted =
       case {opts[:package], opts[:version]} do
@@ -147,7 +190,23 @@ defmodule ReleaseSignature do
 
         used = Enum.map_join(verified, ", ", &"#{&1} #{elem(Map.fetch!(named, &1), 0)}")
 
-        IO.puts("verified: #{package} #{version} sha256 #{sha256} (#{used})")
+        # Last, whether the keys that verified it are still trusted. The release has been
+        # authenticated and named; the list is fetched only for a release that would verify.
+        listed =
+          case revocation_list(opts, keys) do
+            :offline ->
+              "; revocations not checked (--offline)"
+
+            {sequence, revoked} ->
+              for scheme <- verified,
+                  {fingerprint, _key} = Map.fetch!(named, scheme),
+                  fingerprint in revoked,
+                  do: fail("NOT VERIFIED: #{scheme} #{fingerprint} is revoked (list #{sequence})")
+
+              "; revocation list #{sequence}"
+          end
+
+        IO.puts("verified: #{package} #{version} sha256 #{sha256} (#{used}#{listed})")
 
       {:error, :crypto_refused} ->
         # Most often a runtime without ML-DSA-87, which is not a fact about the release.
@@ -241,6 +300,98 @@ defmodule ReleaseSignature do
 
     File.write!(out, Jason.encode_to_iodata!(doc, pretty: true))
     IO.puts("signed: #{meta.name} #{meta.version} sha256 #{meta.sha256} -> #{show(out)}")
+  end
+
+  def main(["revocations-sign", sequence, out | rest]) do
+    opts = options(rest, keys: :string, revoke: :keep)
+    keys = Keyword.get(opts, :keys, default_keys())
+
+    unless sequence =~ ~r/\A[1-9][0-9]{0,17}\z/,
+      do: usage("the sequence is a whole number from 1, with no leading zero")
+
+    revoked = opts |> Keyword.get_values(:revoke) |> Enum.sort() |> Enum.dedup()
+
+    for fingerprint <- revoked,
+        not (fingerprint =~ ~r/\Asha256:[0-9a-f]{64}\z/),
+        do: usage("--revoke takes sha256: and 64 lowercase hex digits; one --revoke was not that")
+
+    statement =
+      Enum.map_join(
+        [@revocations_format, "sequence " <> sequence] ++ Enum.map(revoked, &("revoked " <> &1)),
+        &(&1 <> "\n")
+      )
+
+    # The release ML-DSA-87 key signs RAW only, and KMS takes at most 4,096 bytes RAW: 50
+    # revoked keys fit. Refused here, before KMS is asked anything.
+    if byte_size(statement) > 4096,
+      do: usage("the list would be #{byte_size(statement)} bytes; KMS signs at most 4096")
+
+    from_kms =
+      for scheme <- @both, into: %{} do
+        kind = @kinds[scheme]
+
+        case KMS.public_key(aws(["get-public-key", "--key-id", key_id(scheme)])) do
+          {:ok, {^kind, key}} -> {scheme, key}
+          _ -> fail("#{@env[scheme]} is not a #{scheme} key; nothing signed")
+        end
+      end
+
+    {set, published} =
+      Enum.find_value(key_sets(keys), fn {set, pairs} ->
+        same? = fn scheme ->
+          case pairs[scheme] do
+            {_der, key} -> key == from_kms[scheme]
+            nil -> false
+          end
+        end
+
+        if Enum.all?(@both, same?), do: {set, pairs}
+      end) ||
+        fail("KMS's two public keys are not one set in #{show(keys)}; nothing signed")
+
+    own = for scheme <- @both, do: fingerprint(elem(published[scheme], 0))
+
+    if Enum.any?(own, &(&1 in revoked)),
+      do: fail("the #{set} set would revoke its own key; another set signs this list")
+
+    signatures = %{
+      mldsa87:
+        MLDSA87.sign(statement,
+          remote: &kms_sign(:mldsa87, &1),
+          public_key: fn -> from_kms.mldsa87 end,
+          mu: :never
+        )
+        |> signed(:mldsa87),
+      ecdsa_p384_sha384:
+        ECDSAP384.sign(statement,
+          remote: &kms_sign(:ecdsa_p384_sha384, &1),
+          public_key: fn -> from_kms.ecdsa_p384_sha384 end
+        )
+        |> signed(:ecdsa_p384_sha384)
+    }
+
+    with {:error, reason} <-
+           Verify.signatures(statement, signatures, require: @both, keys: from_kms),
+         do: fail("the signatures do not verify under the published keys: #{show(reason)}")
+
+    doc = %{
+      "format" => @revocations_format,
+      "statement" => statement,
+      "signatures" =>
+        Map.new(signatures, fn {scheme, signature} ->
+          {Atom.to_string(scheme),
+           %{
+             "key" => fingerprint(elem(published[scheme], 0)),
+             "signature" => Base.encode64(signature)
+           }}
+        end)
+    }
+
+    File.write!(out, Jason.encode_to_iodata!(doc, pretty: true))
+
+    IO.puts(
+      "signed: revocation list #{sequence}, #{length(revoked)} revoked, by the #{set} set -> #{show(out)}"
+    )
   end
 
   def main(_args), do: usage("no such command")
@@ -545,6 +696,241 @@ defmodule ReleaseSignature do
   end
 
   defp fingerprint(der), do: "sha256:" <> Base.encode16(:crypto.hash(:sha256, der), case: :lower)
+
+  # The two sets that may sign a revocation list: the release keys, at the top of the keys
+  # directory, and the standby pair in its standby/. Each is a map of scheme to {der, key}, a
+  # scheme absent where the set has no key for it, and a set with two keys of one scheme has
+  # none (which of them signed would be the document's word).
+  defp key_sets(dir) do
+    for {set, path} <- [release: dir, standby: Path.join(dir, "standby")] do
+      pairs = for scheme <- @both, [one] <- [pems(path, scheme)], into: %{}, do: {scheme, one}
+      {set, pairs}
+    end
+  end
+
+  # ---- the revocation list --------------------------------------------------------------------
+
+  defp revocation_list(opts, keys) do
+    cond do
+      opts[:offline] ->
+        :offline
+
+      path = opts[:revocations] ->
+        checked_list(read(path, @max_list), keys, show(path))
+
+      true ->
+        url = Keyword.get(opts, :revocations_url, @revocations_url)
+        checked_list(fetch(url), keys, show(url))
+    end
+  end
+
+  # The list's signatures, under both keys of one set; then that set is not one the list
+  # revokes; then the sequence, against the highest this machine has checked.
+  defp checked_list(bytes, keys, from) do
+    doc =
+      case decode_once(bytes) do
+        {:ok, %{"format" => @revocations_format} = doc} -> doc
+        _ -> fail("NOT VERIFIED: the revocation list from #{from} is not one")
+      end
+
+    {sequence, revoked} = parse_list(doc["statement"], from)
+    signatures = signatures(doc)
+
+    named =
+      for scheme <- @both, into: %{} do
+        fingerprint = doc["signatures"][Atom.to_string(scheme)]["key"]
+
+        unless Map.has_key?(signatures, scheme) and is_binary(fingerprint) and
+                 fingerprint =~ ~r/\Asha256:[0-9a-f]{64}\z/,
+               do:
+                 fail("NOT VERIFIED: the revocation list from #{from} is not signed by both keys")
+
+        {scheme, fingerprint}
+      end
+
+    set =
+      Enum.find_value(key_sets(keys), fn {set, pairs} ->
+        found =
+          for scheme <- @both,
+              {der, key} <- [pairs[scheme]],
+              fingerprint(der) == named[scheme],
+              into: %{},
+              do: {scheme, key}
+
+        if map_size(found) == 2, do: {set, found}
+      end) ||
+        fail(
+          "NOT VERIFIED: the revocation list from #{from} is not signed by one set of keys in #{show(keys)}"
+        )
+
+    {set_name, public} = set
+
+    case Verify.signatures(doc["statement"], signatures, require: @both, keys: public) do
+      {:ok, _} -> :ok
+      {:error, reason} -> fail("NOT VERIFIED: the revocation list from #{from}: #{show(reason)}")
+    end
+
+    if Enum.any?(Map.values(named), &(&1 in revoked)),
+      do:
+        fail(
+          "NOT VERIFIED: the revocation list from #{from} revokes a key of the #{set_name} set that signed it"
+        )
+
+    seen_sequence(sequence, from)
+    {sequence, revoked}
+  end
+
+  defp parse_list(statement, from)
+       when is_binary(statement) and byte_size(statement) <= @max_list do
+    with [@revocations_format, "sequence " <> sequence | rest] <- String.split(statement, "\n"),
+         true <- sequence =~ ~r/\A[1-9][0-9]{0,17}\z/,
+         [""] <- Enum.take(rest, -1),
+         lines = Enum.drop(rest, -1),
+         revoked = for("revoked " <> fingerprint <- lines, do: fingerprint),
+         true <- length(revoked) == length(lines),
+         true <- Enum.all?(revoked, &(&1 =~ ~r/\Asha256:[0-9a-f]{64}\z/)),
+         true <- revoked == revoked |> Enum.sort() |> Enum.dedup() do
+      {String.to_integer(sequence), revoked}
+    else
+      _ -> fail("NOT VERIFIED: the revocation list from #{from} is not one")
+    end
+  end
+
+  defp parse_list(_statement, from),
+    do: fail("NOT VERIFIED: the revocation list from #{from} is not one")
+
+  defp seen_sequence(sequence, from) do
+    base =
+      System.get_env("XDG_CACHE_HOME") ||
+        (System.user_home() && Path.join(System.user_home(), ".cache"))
+
+    if base do
+      path = Path.join([base, "beam_mcp", "revocations-sequence"])
+
+      seen =
+        case File.read(path) do
+          {:ok, text} ->
+            case Integer.parse(String.trim(text)) do
+              {n, ""} when n >= 1 -> n
+              _ -> fail("NOT VERIFIED: #{show(path)} does not hold a sequence number")
+            end
+
+          {:error, :enoent} ->
+            0
+
+          {:error, reason} ->
+            fail("NOT VERIFIED: #{show(path)} could not be read: #{show(reason)}")
+        end
+
+      cond do
+        sequence < seen ->
+          fail(
+            "NOT VERIFIED: the revocation list from #{from} is #{sequence}, older than " <>
+              "#{seen}, which this machine has checked (#{show(path)})"
+          )
+
+        sequence > seen ->
+          with :ok <- File.mkdir_p(Path.dirname(path)),
+               :ok <- File.write(path, Integer.to_string(sequence) <> "\n") do
+            :ok
+          else
+            {:error, reason} ->
+              fail("NOT VERIFIED: #{show(path)} could not be written: #{show(reason)}")
+          end
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  # HTTPS, the peer's certificate checked against the operating system's store and the host's
+  # name, no redirect, at most @max_list bytes read (the body arrives in pieces and the request
+  # is cancelled past the bound), within 10 seconds each way. Any other outcome stops the run.
+  defp fetch(url) do
+    unless String.starts_with?(url, "https://"),
+      do: usage("--revocations-url must be https: #{show(url)}")
+
+    with {:ok, _} <- Application.ensure_all_started(:inets),
+         {:ok, _} <- Application.ensure_all_started(:ssl) do
+      :ok
+    else
+      _ -> fail("NOT VERIFIED: this runtime cannot fetch the revocation list (no :inets or :ssl)")
+    end
+
+    cacerts =
+      try do
+        :public_key.cacerts_get()
+      rescue
+        _ ->
+          fail(
+            "NOT VERIFIED: this machine has no certificate store to fetch the revocation list with"
+          )
+      end
+
+    ssl = [
+      verify: :verify_peer,
+      cacerts: cacerts,
+      # The ssl application logs a refused handshake in lines of its own, quoting the server's
+      # certificate; the refusal reaches the reader as this tool's one NOT VERIFIED line.
+      log_level: :none,
+      depth: 10,
+      customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+    ]
+
+    request = {String.to_charlist(url), [{~c"user-agent", ~c"beam_mcp-release-signature"}]}
+
+    case :httpc.request(
+           :get,
+           request,
+           [ssl: ssl, timeout: 10_000, connect_timeout: 10_000, autoredirect: false],
+           sync: false,
+           stream: :self,
+           body_format: :binary
+         ) do
+      {:ok, ref} ->
+        receive_list(ref, url, [], 0)
+
+      {:error, reason} ->
+        fail(
+          "NOT VERIFIED: the revocation list could not be fetched from #{show(url)}: #{show(reason)}"
+        )
+    end
+  end
+
+  defp receive_list(ref, url, parts, size) do
+    receive do
+      {:http, {^ref, :stream_start, _headers}} ->
+        receive_list(ref, url, parts, size)
+
+      {:http, {^ref, :stream, part}} when size + byte_size(part) <= @max_list ->
+        receive_list(ref, url, [parts, part], size + byte_size(part))
+
+      {:http, {^ref, :stream, _part}} ->
+        :httpc.cancel_request(ref)
+
+        fail(
+          "NOT VERIFIED: the revocation list at #{show(url)} is longer than #{@max_list} bytes"
+        )
+
+      {:http, {^ref, :stream_end, _headers}} ->
+        IO.iodata_to_binary(parts)
+
+      {:http, {^ref, {{_version, status, _reason}, _headers, _body}}} ->
+        fail(
+          "NOT VERIFIED: the revocation list could not be fetched from #{show(url)}: HTTP #{status}"
+        )
+
+      {:http, {^ref, {:error, reason}}} ->
+        fail(
+          "NOT VERIFIED: the revocation list could not be fetched from #{show(url)}: #{show(reason)}"
+        )
+    after
+      15_000 ->
+        :httpc.cancel_request(ref)
+        fail("NOT VERIFIED: the revocation list at #{show(url)} did not arrive in 15 seconds")
+    end
+  end
 
   defp default_keys, do: Path.expand("../release-keys", __DIR__)
 

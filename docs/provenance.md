@@ -474,6 +474,48 @@ copy of this page from before it: the block above reads the keys of the release 
 (a test holds it there), so the page of the first release after the deletion no longer reads
 the deleted key; read the page of the newest release.
 
+### Revoked keys
+
+A deleted key reaches a reader only with the next release. From `1.1.0` the tool also asks a
+list, each time `verify` runs, and refuses a release that verified under a key the list
+revokes. The list is `revocations.json` on the `release-key-revocations` branch of this
+repository, fetched over HTTPS from
+`https://raw.githubusercontent.com/ScriptKittyOS/beam_mcp/release-key-revocations/revocations.json`.
+One list serves both packages, since they share the keys. Every list ever published stays in
+that branch's history, and a ruleset keeps the branch from being rewritten or deleted.
+
+The list is a signature document like a release's, over these lines, each ending in a line
+feed:
+
+```text
+beam_mcp release-key revocations v1
+sequence 2
+revoked sha256:<the revoked key's SubjectPublicKeyInfo SHA-256>
+```
+
+Both keys of one set sign it: the release keys above, or the standby pair below. The standby
+pair signs nothing else, and `verify` does not read it for a release. A set cannot sign a list
+that revokes one of its own keys; the tool refuses such a list, so a stolen key cannot clear
+itself by revoking its partner.
+
+| scheme | standby public key (in `release-keys/standby/`) | sha256 of its DER SubjectPublicKeyInfo |
+|---|---|---|
+| `mldsa87` | `mldsa87-74a4fa184245df93.pem` | `74a4fa184245df93bf7aa55432aca80f7abd59374e23fcd53a1d8676e46e5ecc` |
+| `ecdsa_p384_sha384` | `ecdsa_p384_sha384-07663cdebbea508d.pem` | `07663cdebbea508dbc3137a566a50e072b8333ee1d50f965cfd1a4d5a5648215` |
+
+What the tool does with the list:
+
+- If the list cannot be fetched, or does not verify, the verdict is `NOT VERIFIED`. A missing
+  list is never read as an empty one.
+- The highest sequence number checked is kept in
+  `${XDG_CACHE_HOME:-$HOME/.cache}/beam_mcp/revocations-sequence`. A list with a lower number
+  is refused, so a server cannot hand an old list to a machine that has seen a newer one. A
+  machine that has never checked a list takes the first one that verifies.
+- `--revocations FILE` checks a list fetched some other way, with the same checks.
+- `--offline` checks no list. The verdict line then ends `revocations not checked
+  (--offline)`: the signatures verify, and nothing says their keys are still trusted.
+- Otherwise the verdict line ends `revocation list N`, naming the list it was held to.
+
 ## Releases before this page
 
 `0.5.0` and earlier carry no attestation and were built from working trees: their bytes are

@@ -953,10 +953,23 @@ defmodule BeamMCP.ProvenanceTest do
   end
 
   test "release-keys/ holds exactly the two release keys, each named by its fingerprint, and the page lists them" do
+    assert_key_pair("release-keys")
+  end
+
+  # The standby pair signs revocation lists and nothing else; `verify` reads only the top of
+  # release-keys/, so a key here is never taken for a release.
+  test "release-keys/standby/ holds exactly the standby pair, named and listed the same way" do
+    assert_key_pair("release-keys/standby")
+    page = File.read!("docs/provenance.md")
+    assert page =~ "74a4fa184245df93bf7aa55432aca80f7abd59374e23fcd53a1d8676e46e5ecc"
+    assert page =~ "07663cdebbea508dbc3137a566a50e072b8333ee1d50f965cfd1a4d5a5648215"
+  end
+
+  defp assert_key_pair(dir) do
     page = File.read!("docs/provenance.md")
 
     keys =
-      for path <- Path.wildcard("release-keys/*.pem") do
+      for path <- Path.wildcard(Path.join(dir, "*.pem")) do
         [{:SubjectPublicKeyInfo, der, :not_encrypted}] = :public_key.pem_decode(File.read!(path))
         fp = :crypto.hash(:sha256, der) |> Base.encode16(case: :lower)
 
