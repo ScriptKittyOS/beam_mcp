@@ -81,12 +81,15 @@ record), reachable from the commit the attestation names.
 
 ## Verify a release tag's signature
 
-Every release tag, `v0.1.0` on, is an annotated tag signed with the maintainer's OpenPGP key.
-The key is published on the maintainer's GitHub account (the login `CODEOWNERS` names), and
-its fingerprint is:
+Every release tag, `v0.1.0` on, is an annotated tag signed with one of the maintainer's
+OpenPGP keys, each published on the maintainer's GitHub account (the login `CODEOWNERS`
+names). Tags `v0.1.0` to `v1.0.2` are signed with an Ed25519 key; every tag from `v1.1.0` is
+signed with one of two ECDSA P-384 keys, either of which may sign. Their fingerprints:
 
 ```text
-24FE 4F05 E3E8 EC26 1462  A0C7 82A6 7035 D628 7F15
+24FE 4F05 E3E8 EC26 1462  A0C7 82A6 7035 D628 7F15   v0.1.0 to v1.0.2 (Ed25519)
+EB19 574E 7D29 DA1C FF68  9BF0 E134 CB4A 761F 7132   from v1.1.0 (ECDSA P-384)
+C771 A566 5D5C F034 B41C  088F 30B6 E419 A791 420A   from v1.1.0 (ECDSA P-384)
 ```
 
 Run this in a clone of the repository (`git clone https://github.com/ScriptKittyOS/beam_mcp`),
@@ -94,19 +97,21 @@ with `v` set to the version being checked:
 
 ```sh
 f=24FE4F05E3E8EC261462A0C782A67035D6287F15
+g='EB19574E7D29DA1CFF689BF0E134CB4A761F7132|C771A5665D5CF034B41C088F30B6E419A791420A'
 export GNUPGHOME="$(mktemp -d)"
 curl -fsSL https://github.com/HackTuah.gpg | gpg --import
 git fetch --tags origin
 release_commit() {
+  case "$1" in 0.*|1.0.*) p=${f:?} ;; *) p=${g:?} ;; esac
   s=$(git verify-tag --raw "v$1" 2>&1) \
     && [ "$(git cat-file tag "refs/tags/v$1" | sed -n 's/^tag //p' | head -1)" = "v$1" ] \
     && git show "refs/tags/v$1^{commit}:mix.exs" | grep -q '^ *app: :beam_mcp,$' \
     && [ "$(printf '%s\n' "$s" | grep -c "^\[GNUPG:\] NEWSIG")" = 1 ] \
     && printf '%s\n' "$s" | grep -q "^\[GNUPG:\] GOODSIG " \
-    && printf '%s\n' "$s" | grep -q "^\[GNUPG:\] VALIDSIG .* ${f:?}\$" \
+    && printf '%s\n' "$s" | grep -Eq "^\[GNUPG:\] VALIDSIG .* (${p})\$" \
     && git rev-parse --verify --quiet "refs/tags/v$1^{commit}"
 }
-c=$(release_commit "$v") && echo "v${v}: signed by the key above" || echo "v${v}: NOT VERIFIED"
+c=$(release_commit "$v") && echo "v${v}: signed by its key above" || echo "v${v}: NOT VERIFIED"
 ```
 
 `release_commit` is the check, and the last line runs it for `$v`. It prints the commit the
@@ -115,8 +120,8 @@ from it in the same command: no attestation is checked against a tag that did no
 against the tag of another version than the one the block names, or with no commit at all.
 (A first cut of 1.0.2 set `c` with `git rev-parse` on a line of its own. When that failed,
 `gh` was handed an empty `--source-digest`; and a block that set `v` again took the commit
-of a tag nothing had checked.) The blocks below need this function, `f` and the keyring in
-the same shell, in the clone. The six. git's own status: it must have found
+of a tag nothing had checked.) The blocks below need this function, `f`, `g` and the keyring
+in the same shell, in the clone. The six. git's own status: it must have found
 a signed tag and GnuPG must have passed it. The tag object's own `tag` line must be the name
 asked for: a ref named `v1.0.2` can be pointed at the signed tag object of another release,
 and the signature on that object is good. The commit the tag names must be this package's:
@@ -126,7 +131,11 @@ other line (measured before this one was added). There must be exactly one signa
 printed once for each): with two, the lines below could come one from each. `GOODSIG` is
 GnuPG's word that the signature is good and the key is neither expired nor revoked: for
 those it prints `EXPKEYSIG` or `REVKEYSIG` in its place. `VALIDSIG` carries the fingerprint
-of the primary key (its last field), which must be the one above. `VALIDSIG` alone is not the
+of the primary key (its last field), which must be the one above for the tag's version: `f`
+for `v0.1.0` to `v1.0.2`, either of `g` from `v1.1.0` (the `case` line picks; a version it
+has no key for, with `f` or `g` empty, is refused). A tag of `v1.1.0` or later signed with the
+Ed25519 key does not pass, so that key cannot sign a new release; nor does an old tag signed
+with a P-384 key. `VALIDSIG` alone is not the
 check: GnuPG prints that line beside `EXPKEYSIG` and `REVKEYSIG` too, so a tag signed by this
 key after it had been revoked would pass a check that read only it (measured, GnuPG 2.4.4).
 Until 1.0.2 the check was the last two lines alone, and both ways past them were measured:
@@ -366,7 +375,7 @@ The tool that does the checking, its lock and the keys in `release-keys/` are ta
 the commit `$k`, into a directory made for it under your home directory, and run with that
 directory as the current one. `$k` is the commit of the
 release `$w`, and it comes from `release_commit` as `$c` does: a tag that names the version,
-signed by the key above. What is checked out is not run, and it is not where the tool runs
+signed by its key above. What is checked out is not run, and it is not where the tool runs
 either: Erlang looks for code in the current directory before its own libraries, and run
 from the clone, the extracted tool loaded and ran a `crypto.beam` or a `json.beam` that lay
 at the clone's root, before it had checked anything (a last review; measured, each of the

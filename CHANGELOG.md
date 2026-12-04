@@ -13,6 +13,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Release tags from `v1.1.0` are signed with an ECDSA P-384 key** (was Ed25519). Either
+  of two P-384 keys, both published on the maintainer's GitHub account, signs a tag from
+  `v1.1.0`; tags `v0.1.0` to `v1.0.2` stay signed with the Ed25519 key.
+  `docs/provenance.md` lists all three fingerprints with the tags each covers, and its tag
+  check picks the key by the tag's version: a new tag signed with the Ed25519 key does not
+  pass, nor an old tag signed with a P-384 key. How to tell whether you are affected: you
+  verify tags with your own copy of the old check, which pins the one fingerprint; take the
+  page's again. The suite runs the check on tags planted for each case. Nothing in the
+  package changes.
+
 - **The floor is Erlang/OTP 28 and Elixir 1.18.4** (was OTP 27 and Elixir 1.17). How to tell
   whether you are affected: your node runs OTP 27, or your Elixir is older than 1.18.4, and
   `mix compile` now stops with a message that names the floor. Two things this package promises

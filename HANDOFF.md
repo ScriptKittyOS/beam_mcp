@@ -256,7 +256,12 @@ workaround in `tools/sbom.sh` goes when an upstream release reads it).
 2. The gate on that commit, every step `pass`, output recorded by command and exit code (the
    release PR's own gate run is that record).
 3. Tag the release commit **as it sits on `main` after the rebase-merge** (a new SHA; the
-   bytes are a function of the tree, measured) locally, signed (`git tag -s vX.Y.Z`); then
+   bytes are a function of the tree, measured) locally, signed with a P-384 tag key named
+   by fingerprint (`git tag -s -u EB19574E7D29DA1CFF689BF0E134CB4A761F7132 vX.Y.Z`, or
+   `-u C771A5665D5CF034B41C088F30B6E419A791420A` with the other one; a bare `git tag -s` signs
+   with git's default key, which may be the retired Ed25519 one, and `docs/provenance.md`'s
+   check refuses that from `v1.1.0`). Run the page's tag check on the new tag before going
+   on; then
    `tools/release_tarball.sh vX.Y.Z beam_mcp-X.Y.Z.tar --publish` (the script builds the
    canonical tarball from `git archive` of that tag and publishes from that tree; a
    working-tree `mix hex.publish` ships that machine's file modes and is not what the
