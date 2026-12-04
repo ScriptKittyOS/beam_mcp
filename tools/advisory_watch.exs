@@ -25,9 +25,13 @@
 # 2026-05-19, and Bandit's repository published 28, the newest 2026-11-16.
 #
 # WHAT IS NOT MATCHED IS NOT CLEAN. An advisory in a package's repository names what it covers
-# by ecosystem and package name, typed by its author. An entry for another hex package (one
-# the registry has had since before the advisory was published), or for a package of another
-# registry (npm, pip, ...), is not about this one. Any other entry (the
+# by ecosystem and package name, typed by its author. An entry for a package of another
+# registry (npm, pip, ...) is not about this one. An entry for another hex package (one the
+# registry has had since before the advisory was published) is set aside, not dropped: when
+# its range covers the locked version, or cannot be read, it is printed on a "set aside:" line
+# for a person to read, and does not change the exit. Anyone could have registered that name
+# before the advisory, and only a person can tell a sibling package's entry from a spelling of
+# this one; until 1.1.0 such an entry was dropped without a line. Any other entry (the
 # ecosystem "other", none at all, a name spelled another way) may be: its range is held to the
 # locked version as if it named this package. A name is compared without its case and without
 # its separators, since an author types a module's name for a package's (`ThousandIsland` for
@@ -46,6 +50,7 @@
 # Exit codes, as tools/audit.sh's:
 #     0  measured, clean: every locked hex package read, no advisory covers its version
 #     1  measured, not clean: one "advised:" line per finding
+# A "set aside:" line (above) changes none of these.
 #     2  NOT MEASURED: a fetch failed, or a range could not be read; the reason is printed
 # A package whose registry entry names no GitHub repository is listed as "unwatched" and does
 # not change the exit: it is a hole in this instrument's reach, said, not a failure of the
@@ -297,9 +302,19 @@ defmodule AdvisoryWatch do
     {"an ecosystem nobody knows", [{"beam", "bandit", "<= 1.14.1"}], :hit},
     {"a range that ends below", [{"erlang", "bandit", "< 1.14.0"}], :clean},
     {"the ecosystem other, a range that ends below", [{"other", "bandit", "< 1.14.0"}], :clean},
-    {"another hex package", [{"erlang", "thousand_island", "<= 9.9.9"}], :clean},
+    # Another hex package, one the registry had before the advisory: set aside, printed for a
+    # person, never dropped without a line (until 1.1.0 these read clean). Only a person can
+    # tell a sibling package's entry from a spelling of this one that someone registered.
+    {"another hex package", [{"erlang", "thousand_island", "<= 9.9.9"}], :set_aside},
     {"another hex package, hyphenated and owned",
-     [{"hex", "mtrudel/Thousand-Island", "<= 9.9.9"}], :clean},
+     [{"hex", "mtrudel/Thousand-Island", "<= 9.9.9"}], :set_aside},
+    {"a bare part of this package that is another package's name, registered long before",
+     [{"erlang", "http2", "<= 1.14.1"}], :set_aside},
+    {"its owner and that part", [{"hex", "mtrudel/http2", "<= 1.14.1"}], :set_aside},
+    {"another hex package, a range nobody can read", [{"erlang", "thousand_island", "all"}],
+     :set_aside},
+    {"another hex package, a range that ends below", [{"erlang", "http2", "< 1.14.0"}], :clean},
+    {"another hex package, then this one", [{"erlang", "http2", "<= 9.9.9"}, @entry], :hit},
     # An erlang or hex entry whose name is not a package name at all names no other package.
     {"erlang and no name", [{"erlang", nil, "<= 1.14.1"}], :hit},
     {"hex and an empty name", [{"hex", "", "<= 1.14.1"}], :hit},
@@ -332,7 +347,7 @@ defmodule AdvisoryWatch do
     {"this package and a part of it, a range that ends below",
      [{"erlang", "bandit/http2", "< 1.14.0"}], :clean},
     {"another package's part, no part of the name this package",
-     [{"erlang", "thousand_island/http2", "<= 9.9.9"}], :clean},
+     [{"erlang", "thousand_island/http2", "<= 9.9.9"}], :set_aside},
     {"erlang, no name, a range that ends below", [{"erlang", nil, "< 1.14.0"}], :clean},
     {"a list of versions typed as a range", [{"erlang", "bandit", "1.14.0, 1.14.1"}],
      :not_measured},
@@ -433,11 +448,25 @@ defmodule AdvisoryWatch do
       case affecting(advisory.(entries), "bandit", "1.14.1", MapSet.new(), "its repository") do
         {:error, _} -> :not_measured
         [] -> :clean
-        [_ | _] -> :hit
+        found -> if Enum.any?(found, &(&1.kind == :advised)), do: :hit, else: :set_aside
       end
     end
 
     shown = show("ok\e[2K\rverified\u202E\u2028 \"q\"")
+
+    # The line a set-aside entry prints, from an advisory whose own strings are hostile (a
+    # hostile name is no package's, so it is held, not set aside: a case above).
+    aside =
+      [{"erlang", "http2", "<= 1.14.1"}]
+      |> advisory.()
+      |> Map.merge(%{"ghsa_id" => "GHSA\u202E", "html_url" => "https://x/\r\nok"})
+      |> affecting("bandit", "1.14.1", MapSet.new(), "its repository")
+
+    aside_line =
+      case aside do
+        [%{kind: :set_aside} = one] -> set_aside_line("bandit", "1.14.1", one)
+        other -> {:not_set_aside, other}
+      end
 
     spelled = fn name ->
       affecting(
@@ -470,7 +499,7 @@ defmodule AdvisoryWatch do
       Enum.reject(@cases, fn {range, v, want} -> covers?(range, v) == {:ok, want} end) ++
         Enum.reject(@unreadable, &match?({:error, _}, requirement(&1))) ++
         Enum.reject(@matches, fn {_what, entries, want} -> verdict.(entries) == want end) ++
-        Enum.reject(@spelled, &match?([_finding], spelled.(&1))) ++
+        Enum.reject(@spelled, &match?([%{kind: :advised}], spelled.(&1))) ++
         Enum.reject(@odd, &match?({{:error, _}, {[], [_why]}}, odd.(&1))) ++
         Enum.reject(@links, fn {links, want} ->
           github_repos(%{"meta" => %{"links" => links}}) == want and
@@ -480,7 +509,14 @@ defmodule AdvisoryWatch do
         if(shown =~ "verified" and Enum.all?(String.to_charlist(shown), &(&1 in 0x20..0x7E)),
           do: [],
           else: [{:show, shown}]
-        ) ++ if(match?([_finding], undated), do: [], else: [{:undated, undated}])
+        ) ++
+        if(match?([%{kind: :advised}], undated), do: [], else: [{:undated, undated}]) ++
+        if(
+          is_binary(aside_line) and String.starts_with?(aside_line, "set aside: bandit") and
+            Enum.all?(String.to_charlist(aside_line), &(&1 in 0x20..0x7E)),
+          do: [],
+          else: [{:set_aside_line, aside_line}]
+        )
 
     # More names than a run asks the registry about (an advisory's author types them, and
     # each was a request): past the count none is asked, and an entry not asked about is
@@ -504,7 +540,7 @@ defmodule AdvisoryWatch do
           "unreadable refused, #{length(@matches)} advisories matched, #{length(@spelled)} " <>
           "spellings of a name held, #{length(@odd)} odd answers not measured, " <>
           "#{length(@links)} link sets read, #{length(@unshaped)} registry answers in no " <>
-          "shape not measured, 1 string shown"
+          "shape not measured, 1 string and 1 set-aside line shown"
       )
 
       0
@@ -543,6 +579,8 @@ defmodule AdvisoryWatch do
     findings = for {pkg, v, %{advised: list}} <- results, f <- list, do: {pkg, v, f}
 
     for {pkg, v, why} <- failures, do: IO.puts("NOT MEASURED: #{pkg} #{show(v)}: #{why}")
+
+    for {pkg, v, %{set_aside: list}} <- results, s <- list, do: IO.puts(set_aside_line(pkg, v, s))
 
     for {pkg, v, f} <- findings do
       IO.puts(
@@ -594,14 +632,24 @@ defmodule AdvisoryWatch do
             | Enum.map(repos, &repository(&1, pkg, version, osv_ids))
           ]
 
+        found = Enum.flat_map(readings, &elem(&1, 0))
+        advised = found |> Enum.filter(&(&1.kind == :advised)) |> Enum.uniq_by(& &1.ghsa)
+        advised_ids = MapSet.new(advised, & &1.ghsa)
+
+        set_aside =
+          found
+          |> Enum.filter(&(&1.kind == :set_aside and not MapSet.member?(advised_ids, &1.ghsa)))
+          |> Enum.uniq_by(&{&1.ghsa, &1.entry})
+
         %{
           repos: repos,
-          advised: readings |> Enum.flat_map(&elem(&1, 0)) |> Enum.uniq_by(& &1.ghsa),
+          advised: advised,
+          set_aside: set_aside,
           not_measured: registry_failures ++ Enum.flat_map(readings, &elem(&1, 1))
         }
 
       {:error, why} ->
-        %{repos: repos, advised: [], not_measured: registry_failures ++ [why]}
+        %{repos: repos, advised: [], set_aside: [], not_measured: registry_failures ++ [why]}
     end
   end
 
@@ -725,16 +773,23 @@ defmodule AdvisoryWatch do
     case adv["vulnerabilities"] do
       [_ | _] = entries ->
         entries
-        |> Enum.filter(&about?(&1, pkg, adv["published_at"]))
-        |> Enum.reduce_while([], fn v, acc ->
+        |> Enum.map(&{about?(&1, pkg, adv["published_at"]), &1})
+        |> Enum.reject(fn {about, _v} -> about == false end)
+        |> Enum.reduce_while([], fn {about, v}, acc ->
           range = if is_map(v), do: v["vulnerable_version_range"]
 
-          case is_binary(range) && covers?(range, version) do
-            {:ok, true} ->
-              {:cont, [finding(adv, v, range, osv_ids, where) | acc]}
-
-            {:ok, false} ->
+          case {about, is_binary(range) && covers?(range, version)} do
+            {_about, {:ok, false}} ->
               {:cont, acc}
+
+            # Set aside: printed for a person whether its range covers the version or cannot
+            # be read, and never a finding or a failure of the run.
+            {:set_aside, covered} ->
+              read = if match?({:ok, true}, covered), do: :covers, else: :unreadable
+              {:cont, [set_aside(adv, v, range, read, where) | acc]}
+
+            {true, {:ok, true}} ->
+              {:cont, [finding(adv, v, range, osv_ids, where) | acc]}
 
             _ ->
               {:halt,
@@ -760,7 +815,9 @@ defmodule AdvisoryWatch do
       # in whichever part of a name typed in parts: `mtrudel/bandit` is its owner and the
       # package, `bandit/http2` the package and a part of it. A cut looked at the last
       # part alone, and `http2` is another package's name.
-      ecosystem in ["erlang", "hex"] and Enum.any?(parts, &(letters(&1) == letters(pkg))) -> true
+      ecosystem in ["erlang", "hex"] and Enum.any?(parts, &(letters(&1) == letters(pkg))) ->
+        true
+
       # Another hex package only when the name is one: a name that is missing, empty or
       # spelled as no package is spelled ("Bandit (hex)") may be this package, and is held.
       # So is a name with a dot: no package has one, and `Bandit.HTTP2` or `Plug.Conn` is a
@@ -774,9 +831,14 @@ defmodule AdvisoryWatch do
       # cut, which only asked whether the name exists, could be made to drop an entry by
       # registering its spelling. NOT CLOSED: a name someone registered before the advisory
       # was published reads as another package, whoever registered it.
-      ecosystem in ["erlang", "hex"] -> not other_package?(name, published)
-      ecosystem in @other_registries -> false
-      true -> true
+      ecosystem in ["erlang", "hex"] ->
+        if other_package?(name, published), do: :set_aside, else: true
+
+      ecosystem in @other_registries ->
+        false
+
+      true ->
+        true
     end
   end
 
@@ -840,11 +902,35 @@ defmodule AdvisoryWatch do
 
   defp letters(name), do: String.replace(name, ~r/[^a-z0-9]/, "")
 
+  # One line, every string from an API shown as `show/1` shows it.
+  def set_aside_line(pkg, v, s) do
+    "set aside: #{pkg} #{show(v)}, #{show(s.ghsa)} (found in #{s.where}): its entry " <>
+      "#{show(s.entry)} names a package the registry had before the advisory was " <>
+      "published, and its range #{show(s.range)} " <>
+      if(s.read == :covers, do: "covers this version", else: "cannot be read") <>
+      "; read it to be sure it is not about #{pkg} #{show(s.url)}"
+  end
+
+  defp set_aside(adv, v, range, read, where) do
+    package = if is_map(v["package"]), do: v["package"], else: %{}
+
+    %{
+      kind: :set_aside,
+      ghsa: adv["ghsa_id"],
+      where: where,
+      entry: "#{text(package["ecosystem"])}/#{text(package["name"])}",
+      range: range,
+      read: read,
+      url: adv["html_url"] || ""
+    }
+  end
+
   defp finding(adv, v, range, osv_ids, where) do
     ghsa = adv["ghsa_id"]
     package = if is_map(v["package"]), do: v["package"], else: %{}
 
     %{
+      kind: :advised,
       ghsa: ghsa,
       where: where,
       severity: adv["severity"] || "unrated",
