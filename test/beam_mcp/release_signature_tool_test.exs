@@ -550,11 +550,18 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
   end
 
   # The script, as a consumer starts it: none of this suite's Mix settings reach it.
+  # `cache` is the case's own XDG_CACHE_HOME, where the tool keeps the highest list sequence it
+  # has checked. Mix.install keeps its install under the same variable unless MIX_INSTALL_DIR
+  # names a place, so that is named here as this VM would find it: without it, each case
+  # installed afresh and printed the install's lines (CI, PR #129's first run).
   defp tool(args, cache \\ nil) do
+    install = System.get_env("MIX_INSTALL_DIR") || Path.join(Mix.Utils.mix_cache(), "installs")
+
     System.cmd("elixir", [@tool | args],
       stderr_to_stdout: true,
       env: [
         {"XDG_CACHE_HOME", cache},
+        {"MIX_INSTALL_DIR", install},
         {"MIX_ENV", nil},
         {"MIX_BUILD_PATH", nil},
         {"MIX_DEPS_PATH", nil},
