@@ -779,12 +779,16 @@ the canonical bytes, byte-identical to the file export (the tool carries them ve
 `bytes` with their hash beside, keyed by the algorithm's name, `sha256` unless the host's
 `algorithm:` says otherwise), and nothing else. The host's `read_resource/1` and
 dispatch delegate to `read/2` and `call/2` with the builder's options, the collector's name
-and the consumer's window. **A read builds its graph every time, and a declared build reads
-every beam in its scope**: 119 ms for this package's 61 modules, 1.2 s for a 629-module scope,
-and 64 reads of that scope at once took 16 s and 3.8 GiB at their peak (measured; the threat
-model has the table). So put the surface behind an `authorize/1` that admits only clients
-allowed to see your call graph, and build the declared graph once at start and serve what you
-kept: the moduledoc has the recipe, and a test holds its bytes to what `read/2` answers.
+and the consumer's window. **A declared build reads every beam in its scope**: 119 ms for this
+package's 61 modules, 1.4 s for a 648-module scope. From 1.1.0 the graph is kept between reads
+until what it was built from changes (the options, the scope's modules, what the build takes
+from the catalog, each beam's bytes), so a later read of that scope took 19 ms; and a read that
+arrives while a build runs is answered at once with `{:error, :connectome_building}`, so 64
+reads at once ran one build, in 2.1 s and +174 MiB, where `1.0.2` took 16 s and 3.8 GiB
+(measured; the threat model has the table). The first read after start or a code change still
+builds, so put the surface behind an `authorize/1` that admits only clients allowed to see your
+call graph. A host that builds the graph once at start and serves what it kept, as the
+moduledoc shows, still can; a test holds those bytes to what `read/2` answers.
 Read-only by construction and by test: the package's state is
 compared term for term before and after a call (the tool's own call is a dispatch, which a
 running collector records like any other; the moduledoc says so). Nothing else on the wire
@@ -855,7 +859,11 @@ the package defends against on the wire, and what it hands to the server or the 
 
 ## Status
 
-Pre-1.0. The API may change. Known gaps are listed above and in
+`1.x`, under semantic versioning: the public surface listed in
+`docs/public-api.txt` changes incompatibly only in a major release, after
+three minors of deprecation warnings; a minor adds and deprecates, a patch fixes, and a support
+floor moves at a minor ([`docs/api-stability.md`](docs/api-stability.md)). Pin `~> 1.0`. What
+comes next, in order, is [`docs/roadmap.md`](docs/roadmap.md). Known gaps are listed above and in
 [`CONVENTIONS.md`](https://github.com/ScriptKittyOS/beam_mcp/blob/main/CONVENTIONS.md), which is
 not shipped in the package and so is linked rather than named. It also
 records how this package is developed: the gate takes no baseline, a probe's population is
