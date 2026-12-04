@@ -337,7 +337,9 @@ defmodule BeamMCP.ProvenanceTest do
         gpg --batch --with-colons --list-keys "<$2>" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}'
       }
       f=$(key Release release@example.invalid); b=$(key Other other@example.invalid)
-      [ -n "$f" ] && [ -n "$b" ] || { echo "no keys"; exit 2; }
+      g1=$(key New new@example.invalid); g2=$(key Spare spare@example.invalid)
+      [ -n "$f" ] && [ -n "$b" ] && [ -n "$g1" ] && [ -n "$g2" ] || { echo "no keys"; exit 2; }
+      g="$g1|$g2"
       printf '#!/bin/sh\nexec gpg -u %s "$@"\n' "$b" > "$1/two"; chmod +x "$1/two"
       git init -q r >/dev/null 2>&1 && cd r || exit 2
       git config user.name probe; git config user.email probe@example.invalid
@@ -351,6 +353,10 @@ defmodule BeamMCP.ProvenanceTest do
       git -c user.signingkey="$b" tag -s -m v1.0.5 v1.0.5 >/dev/null 2>&1
       git -c gpg.program="$1/two" -c user.signingkey="$f" tag -s -m v1.0.6 v1.0.6 >/dev/null 2>&1
       git branch v1.0.7 >/dev/null 2>&1
+      git -c user.signingkey="$g1" tag -s -m v1.1.0 v1.1.0 >/dev/null 2>&1
+      git -c user.signingkey="$g2" tag -s -m v1.1.1 v1.1.1 >/dev/null 2>&1
+      git -c user.signingkey="$f" tag -s -m v1.1.2 v1.1.2 >/dev/null 2>&1
+      git -c user.signingkey="$g1" tag -s -m v1.0.10 v1.0.10 >/dev/null 2>&1
       sed -i 's/app: :beam_mcp,/app: :beam_mcp_signer,/' mix.exs; git commit -q -am sibling
       git -c user.signingkey="$f" tag -s -m v1.0.9 v1.0.9 >/dev/null 2>&1
       run() {
@@ -364,6 +370,8 @@ defmodule BeamMCP.ProvenanceTest do
         )
       }
       for n in 1 2 3 4 5 6 7 8 9; do run "1.0.$n" "before" "$1"; done
+      for v in 1.1.0 1.1.1 1.1.2 1.0.10; do run "$v" "before" "$1"; done
+      ( g=; run 1.1.0 "no key named" "$1" )
       sed 's/^:-----BEGIN/-----BEGIN/' "$GNUPGHOME/openpgp-revocs.d/$f.rev" | gpg --batch --quiet --import >/dev/null 2>&1
       ( f=; run 1.0.1 "no key named" "$1" )
       for n in 1 6; do run "1.0.$n" "revoked" "$1"; done
@@ -375,7 +383,7 @@ defmodule BeamMCP.ProvenanceTest do
       lines = String.split(out, "\n", trim: true)
 
       assert lines == [
-               "before v1.0.1: signed by the key above, commit: the tag's",
+               "before v1.0.1: signed by its key above, commit: the tag's",
                # A ref pointed at the signed tag object of v1.0.1.
                "before v1.0.2: NOT VERIFIED, commit: none",
                # A tag that is no object, one that is not signed, one signed by another key.
@@ -390,6 +398,14 @@ defmodule BeamMCP.ProvenanceTest do
                # A tag this key signed, under this name, on the other package's tree: the two
                # repositories' tags are signed by one key and named alike.
                "before v1.0.9: NOT VERIFIED, commit: none",
+               # From 1.1.0 either of the two keys in `g` signs, and only they: the old key
+               # cannot sign a new release, nor a new key an old one.
+               "before v1.1.0: signed by its key above, commit: the tag's",
+               "before v1.1.1: signed by its key above, commit: the tag's",
+               "before v1.1.2: NOT VERIFIED, commit: none",
+               "before v1.0.10: NOT VERIFIED, commit: none",
+               # The reader's shell holds no fingerprint in `g`.
+               "no key named v1.1.0: NOT VERIFIED, commit: none",
                # The reader's shell holds no fingerprint in `f`.
                "no key named v1.0.1: NOT VERIFIED, commit: none",
                # The named key revoked: its own tag, and the tag it signed beside another key.
