@@ -13,6 +13,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The connectome surface keeps the declared graph it built.**
+  `BeamMCP.Connectome.Surface.read/2` and `call/2` keep the declared graph, its bytes and its
+  hash after a build, and answer later reads from it until what it was built from changes: the
+  options, the scope's modules, what the build takes from the catalog, and the SHA-256 of each
+  beam a build reads. A read that would build while a build of the same options runs is
+  answered at once with `{:error, :connectome_building}`, never queued. At most eight option
+  sets are kept. Every declared read emits
+  `[:beam_mcp, :connectome, :declared, :start | :stop | :exception]`
+  (`docs/connectome-observed.md`). Measured on a 648-module scope: a first read 1.4 s, a read
+  after it 19 ms; 64 reads at once with nothing kept, one build and 63 refusals in 2.1 s and
+  +174 MiB, where 1.0.2 took 16 s and +3.8 GiB for 64 builds. This is the package's first
+  state between requests: one persistent term per option set and one naming them, under keys
+  headed by `BeamMCP.Connectome.Surface`. How to tell whether you are affected: your catalog
+  serves the connectome surface and more than one client reads the declared graph at once;
+  the second now gets `{:error, :connectome_building}` while the first builds, where it used
+  to build too. A host that kept its own graph, as the 1.0.2 moduledoc showed, can keep doing
+  so or drop it.
+
 - **`tools/release_signature.exs verify` checks a revocation list.** Each run fetches the
   signed list of revoked release keys from this repository's `release-key-revocations` branch
   and refuses a release that verified under a revoked key. A list that cannot be fetched or

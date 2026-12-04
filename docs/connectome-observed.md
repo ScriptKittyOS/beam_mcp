@@ -42,6 +42,24 @@ the map it was asked, for one); that is the host's, and the collector never read
 through the tracer a module's name and a registered process's name go verbatim into the
 bytes a consumer signs: a secret in a name is published.
 
+### The declared read (1.1.0)
+
+Every read of the declared graph through `BeamMCP.Connectome.Surface` (the resource, the
+tool, and the diff, which reads it) emits three more events, from one private site in the
+surface, in the same shape:
+
+| event | measurements | metadata |
+| -- | -- | -- |
+| `[:beam_mcp, :connectome, :declared, :start]` | `system_time`, `monotonic_time` | `server_name`, `telemetry_span_context` |
+| `[:beam_mcp, :connectome, :declared, :stop]` | `duration`, `monotonic_time`, and `modules` (the scope's module count) when the options named a scope | as start, plus `hit: true \| false` and `outcome: :ok \| :building \| :error` |
+| `[:beam_mcp, :connectome, :declared, :exception]` | `duration`, `monotonic_time` | as start, plus `kind`, `reason`, `stacktrace` (frames carry arities, never argument lists) |
+
+`hit` is true when a kept graph answered and no build ran; `:building` is the read answered
+`{:error, :connectome_building}` because a build of the same options was running. These
+events are not dispatches, and the collector does not attach to them. `server_name` is the
+`server:` of the read's `declared:` options; nothing else from the options or the graph is
+in an event.
+
 ## The collector
 
 `BeamMCP.Connectome.Observed` is a process the host adds to its own supervision tree and

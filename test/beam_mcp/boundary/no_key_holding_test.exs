@@ -11,12 +11,15 @@ defmodule BeamMCP.Boundary.NoKeyHoldingTest do
   # name. Key material by any other name -- an environment variable, a `_KEY` constant -- is
   # barred by the way it would be loaded, since a census cannot know what a binary is (the
   # `:persistent_term` store itself is not barred -- the tracer kept its running flag there
-  # until 027b, and nothing under lib/ writes one today). And
+  # until 027b, and from 1.1.0 the declared cache keeps a graph there, under keys headed by
+  # `BeamMCP.Connectome.Surface`). And
   # `:crypto.hash/2` is called at exactly ONE site, the canonical module's `digest/2`, with the
   # algorithm a variable bound from the caller's option (`:sha256`, `:sha384` or `:sha512`, the
   # envelope naming which) and never a literal -- until the algorithm joined the bytes there
   # were two sites, each spelling `:sha256`; a second site now must say what it hashes and why
-  # the one site does not serve.
+  # the one site does not serve. From 1.1.0 the one site also hashes each beam a declared
+  # build reads, for the declared cache's key (`Declared.inputs/1`): through `digest/2`, not a
+  # second site.
   use ExUnit.Case, async: true
   alias BeamMCP.Boundary
 
@@ -30,7 +33,7 @@ defmodule BeamMCP.Boundary.NoKeyHoldingTest do
     assert Boundary.hits(~r/:crypto\.hash\(/) != []
   end
 
-  test ":crypto.hash/2 is called at one site, over canonical bytes, with the algorithm a variable" do
+  test ":crypto.hash/2 is called at one site, over canonical bytes and the declared cache's beams, with the algorithm a variable" do
     sites = Boundary.hits(~r/:crypto\.hash\(/)
     assert length(sites) == 1, "sites:\n  " <> Boundary.format(sites)
     assert [{"lib/beam_mcp/connectome/canonical.ex", _line, text}] = sites

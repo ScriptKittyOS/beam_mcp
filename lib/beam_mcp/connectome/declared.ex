@@ -65,7 +65,7 @@ defmodule BeamMCP.Connectome.Declared do
   measured.
   """
 
-  alias BeamMCP.Connectome.{Edge, Graph, Node}
+  alias BeamMCP.Connectome.{Canonical, Edge, Graph, Node}
 
   defmodule Bound do
     @moduledoc "What a declared build could not see, enumerated. Every field is a sorted list."
@@ -169,6 +169,34 @@ defmodule BeamMCP.Connectome.Declared do
         {:ok, graph} -> {:ok, %Result{graph: graph, bound: bound}}
         {:error, reason} -> {:error, {:graph, reason}}
       end
+    end
+  end
+
+  # What a build reads, as one term: two calls with equal terms build equal graphs. For
+  # `BeamMCP.Connectome.Surface`'s cache, which keeps it beside the graph and compares. It is
+  # the options as given, the scope's modules, what the build takes from the catalog (read by
+  # the build's own function, so the catalog is called as a build calls it), and for each
+  # module the file `:code.get_object_code/1` finds for it with the SHA-256 of the bytes it
+  # answers -- the call `add_module/2` makes, so the bytes hashed are the bytes a build reads.
+  # So a beam rebuilt on disk, a code path that finds another one, an application whose `.app`
+  # names other modules or a catalog that answers differently is another term. The options
+  # are checked as `build/1` checks the ones it reads here, and refused by the same reasons.
+  @doc false
+  @spec inputs(keyword()) :: {:ok, term()} | {:error, term()}
+  def inputs(opts) do
+    with :ok <- keyword(opts),
+         :ok <- reject_unknown(opts),
+         {:ok, server} <- server(opts),
+         {:ok, modules} <- scope(opts),
+         {:ok, catalog} <- catalog(opts, server) do
+      {:ok, {opts, modules, catalog, Enum.map(modules, &{&1, beam(&1)})}}
+    end
+  end
+
+  defp beam(module) do
+    case :code.get_object_code(module) do
+      {^module, bytes, file} -> {file, Canonical.digest(:sha256, bytes)}
+      :error -> :no_beam
     end
   end
 
