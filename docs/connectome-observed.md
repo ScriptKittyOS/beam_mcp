@@ -99,8 +99,8 @@ registered to a port rather than a process, or whose holder exited between the c
 the start, is the cause that remains.
 
 **One trace session, the tracer's own.** Everything the tracer sets it sets inside one
-OTP trace session (`:trace.session_create/3`, OTP 27, the reason this package's floor is
-27) whose tracer is the tracer process: the call patterns on the named modules, the call
+OTP trace session (`:trace.session_create/3`, OTP 27; the reason this package's floor was 27
+until 1.1.0, which raised it to 28 for other reasons, README "The OTP floor") whose tracer is the tracer process: the call patterns on the named modules, the call
 flag on every process in the node, present and future, and the send flag on the named
 processes. Sessions are isolated from each other and from the legacy `:erlang.trace/3`
 session a host may be using. So a process a host already traces is traced by this

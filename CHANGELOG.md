@@ -11,6 +11,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The floor is Erlang/OTP 28 and Elixir 1.18.4** (was OTP 27 and Elixir 1.17). How to tell
+  whether you are affected: your node runs OTP 27, or your Elixir is older than 1.18.4, and
+  `mix compile` now stops with a message that names the floor. Two things this package promises
+  do not hold on OTP 27. The stdio transport could not refuse a line that is not UTF-8: that
+  release's device, in line mode, hands such a byte over as its Latin-1 character and reads the
+  rest of the input that way. And a schema's `pattern` check could not always be stopped: that
+  release's regular-expression library (PCRE 8) can stop counting a match's work and stop
+  yielding. `1.0.2` worked around both and said what was left; from `1.1.0` the workarounds are
+  gone, with one way of reading standard input and one way of running a pattern on every
+  supported release. The CI floor leg is now OTP 28.5.0.9 with Elixir 1.18.4, exactly. A host
+  on OTP 27 can stay on `~> 1.0.2`, which receives no further fixes (`SECURITY.md`).
+
 ## [1.0.2] - 2026-12-03
 
 ### Fixed

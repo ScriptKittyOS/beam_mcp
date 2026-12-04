@@ -17,32 +17,33 @@ defmodule BeamMCP.OTPFloorTest do
   """
   use ExUnit.Case, async: true
 
-  @floor 27
+  @floor 28
 
   test "the floor is #{@floor}, and check_otp!/1 accepts it and every release above it" do
     assert BeamMCP.MixProject.otp_floor() == @floor
     assert BeamMCP.MixProject.check_otp!("#{@floor}") == :ok
     assert BeamMCP.MixProject.check_otp!("#{@floor + 1}") == :ok
-    assert BeamMCP.MixProject.check_otp!("29") == :ok
+    assert BeamMCP.MixProject.check_otp!("30") == :ok
   end
 
   test "a below-floor release raises with a message that names the floor, the version found, and why" do
-    e = assert_raise Mix.Error, fn -> BeamMCP.MixProject.check_otp!("26") end
+    e = assert_raise Mix.Error, fn -> BeamMCP.MixProject.check_otp!("27") end
 
     # The floor, and the version actually found.
     assert e.message =~ "#{@floor}"
-    assert e.message =~ "26"
+    assert e.message =~ "found OTP 27"
 
-    # The reason, not just the number: the trace sessions the tracer runs in, added in OTP
-    # 27.0 (until 027b the reason was the keyed process_info read of 26.2, and the floor sat
-    # one major above the hard requirement; the session build made the two one number), and
-    # that 27 is the oldest release the project supports -- the CI matrix's floor leg runs the
-    # suite on it (a measurement, since the matrix landed; before it the message said "is to
-    # run"). A floor without a reason gets raised by the next person who finds it inconvenient.
+    # The reason, not just the number. Until 1.1.0 it was the trace sessions the tracer runs
+    # in, added in OTP 27.0; from 1.1.0 it is the two faults OTP 27 has (stdin not byte-exact
+    # in line mode, PCRE 8's uncounted match), which the message names, with the trace
+    # sessions kept as the lower requirement. And 28 is the oldest release the project
+    # supports -- the CI matrix's floor leg runs the suite on it. A floor without a reason
+    # gets moved by the next person who finds it inconvenient.
+    assert e.message =~ "byte-exact"
+    assert e.message =~ "PCRE 8"
     assert e.message =~ "trace sessions"
-    assert e.message =~ "OTP 27 is the hard requirement"
     assert e.message =~ "oldest release this project supports"
-    assert e.message =~ "The suite runs on OTP 27, 28 and 29 in CI"
+    assert e.message =~ "The suite runs on OTP 28 and 29 in CI"
   end
 
   test "the running OTP is at or above the floor (this build compiled, so the guard passed)" do
@@ -64,17 +65,25 @@ defmodule BeamMCP.OTPFloorTest do
     # the slice record; 023's CI floor leg compiles on the floor release itself).
     assert mix =~ "check_otp!(:erlang.system_info(:otp_release))"
 
-    # The reason travels with it: the trace sessions and their OTP version.
+    # The reason travels with it: the two OTP 27 faults, and the trace sessions' version.
     for text <- [mix, readme] do
+      assert text =~ "byte-exact"
+      assert text =~ "PCRE 8"
       assert text =~ "trace sessions"
       assert text =~ "27.0"
     end
 
     # The Elixir half of the pair is one number too: the `elixir:` requirement Mix reads and the
     # README's "Elixir X.Y or newer" name the same minimum, so a bump of one cannot leave the
-    # other stale. 1.17 is the oldest Elixir that supports OTP 27, which is what makes the pair
-    # coherent; the floor above is what makes it necessary.
-    "~> " <> elixir_min = Keyword.fetch!(BeamMCP.MixProject.project(), :elixir)
+    # other stale. 1.18.4 is the oldest Elixir with a build for OTP 28, which is what makes the
+    # pair coherent; the floor above is what makes it necessary. The requirement's lower bound
+    # is its `>=` term, and the whole requirement admits that version and refuses the one before.
+    requirement = Keyword.fetch!(BeamMCP.MixProject.project(), :elixir)
+    [elixir_min] = Regex.run(~r/>= (\d+\.\d+\.\d+)/, requirement, capture: :all_but_first)
     assert readme =~ "Elixir #{elixir_min} or newer"
+    assert Version.match?(elixir_min, requirement)
+    refute Version.match?("1.18.3", requirement)
+    refute Version.match?("1.17.3", requirement)
+    assert Version.match?("1.20.4", requirement)
   end
 end

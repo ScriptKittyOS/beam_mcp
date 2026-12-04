@@ -12,7 +12,7 @@ defmodule BeamMCP.MixProject do
   # failing in a way that looks like a defect in this package. The reason travels with the
   # number (see `check_otp!/1` and the README), because a floor without a reason gets raised by
   # the next person who finds it inconvenient.
-  @otp_floor 27
+  @otp_floor 28
 
   @doc "The oldest OTP release this project supports."
   def otp_floor, do: @otp_floor
@@ -33,18 +33,19 @@ defmodule BeamMCP.MixProject do
         Mix.raise("""
         beam_mcp requires Erlang/OTP #{@otp_floor} or newer; found OTP #{major}.
 
-        OTP 27.0 added the `trace` module -- isolated trace sessions
-        (`:trace.session_create/3`) -- and the connectome tracer runs inside one of its own,
-        so that a process a host already traces is traced too and a host's own patterns and
-        flags are never touched; so OTP 27 is the hard requirement. It is also the
+        From 1.1.0 the floor is OTP 28, because two things this package promises do not hold
+        on OTP 27: standard input read in line mode is not byte-exact, so the stdio transport
+        cannot refuse a line that is not UTF-8, and its regular-expression library (PCRE 8)
+        can stop counting a match's work, so a schema's pattern check cannot be stopped. OTP
+        28 (PCRE2) has neither fault. (The connectome tracer's trace sessions, added in OTP
+        27.0, are the older and lower requirement.) OTP 28 is the
         oldest release this project supports: the lowest leg the CI matrix runs the suite
-        on, so that support is a measurement and not a hope. The suite runs on OTP 27, 28 and 29 in CI
-        (the floor, the pinned line and the newest pair the compatibility table lists) and on
-        28 on the maintainers' machines. Releases older than #{@otp_floor} are neither tested
-        nor supported.
+        on, so that support is a measurement and not a hope. The suite runs on OTP 28 and 29 in CI and on 28 on the
+        maintainers' machines. Releases older than #{@otp_floor} are neither tested nor
+        supported.
 
         Install OTP #{@otp_floor} or newer (the maintainers' pins are in the repository's
-        .tool-versions), or pin an older beam_mcp.
+        .tool-versions), or pin beam_mcp `~> 1.0.2` (OTP 27).
         """)
 
       :error ->
@@ -61,10 +62,11 @@ defmodule BeamMCP.MixProject do
       # Fixtures under test/support compile only for the test environment: they are real
       # modules the connectome builder reads, never a mock, and they never ship.
       elixirc_paths: elixirc_paths(Mix.env()),
-      # OTP 27 (the floor above) needs Elixir 1.17 or newer -- Elixir 1.15/1.16 support OTP 24-26
-      # only -- so the two stated minimums are coherent: the oldest supported pair is Elixir 1.17
-      # on OTP 27. The README states the same pair, pinned equal by the census test.
-      elixir: "~> 1.17",
+      # OTP 28 (the floor above) needs Elixir 1.18.4 or newer -- 1.17 supports OTP 25-27 only,
+      # and 1.18.4 is the first 1.18 with a build for OTP 28 -- so the two stated minimums are
+      # coherent: the oldest supported pair is Elixir 1.18.4 on OTP 28. The README states the
+      # same pair, pinned equal by the census test.
+      elixir: "~> 1.18 and >= 1.18.4",
       elixirc_options: [warnings_as_errors: true],
       start_permanent: Mix.env() == :prod,
       deps: deps(),

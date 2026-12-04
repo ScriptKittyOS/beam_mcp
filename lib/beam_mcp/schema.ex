@@ -36,19 +36,16 @@ defmodule BeamMCP.Schema do
   counts it an integer). `pattern` is compiled by the BEAM's PCRE, not by an ECMA-262 engine.
   Three things read as ECMA-262 reads them: `\\d` and `\\w` are ASCII, and `$` matches only at
   the end, never before a trailing newline. Two do not, and both make a pattern admit what a
-  client's own validator refuses (measured on OTP 27 and 28). `\\s` is the six ASCII
+  client's own validator refuses (measured on OTP 28). `\\s` is the six ASCII
   white-space characters and no other, so `\\S`, and an allowlist such as `^\\S+$`, also
   matches the no-break space, U+2028, U+2029, U+FEFF and every other space ECMA-262 counts
   as white space. And `.` matches every character but a line feed, where ECMA-262's also
   stops at a carriage return, U+2028 and U+2029. Until 1.0.2 this paragraph called the
   classes ECMA-262's. A host writes an allowlist as the characters it admits
   (`^[A-Za-z0-9_.-]+$`), not as what it leaves out; other constructs the two read differently
-  are the host's to avoid. One more difference, by OTP release: on OTP 27, whose `:re` is
-  PCRE with Latin-1 character tables and offers no ASCII tables, `\\w`, `\\b` and the POSIX
-  letter classes
-  (`[[:alpha:]]` and the like) also match the Latin-1 letters U+00AA to U+00FF (`é`, `ß`);
-  `\\d`, `\\s` and `$` read as above there too (measured). From OTP 28 (PCRE2) all of them
-  are ASCII. A host on OTP 27 that means ASCII letters writes `[A-Za-z0-9_]`.
+  are the host's to avoid. `\\w`, `\\b` and the POSIX letter classes (`[[:alpha:]]` and the
+  like) are ASCII too (PCRE2, from OTP 28; on OTP 27, which this package no longer runs on,
+  they also matched the Latin-1 letters).
   `enum`, `const` and `uniqueItems` compare as JSON does: `1` and `1.0` are the same value.
   The value a tool receives is the client's, not the schema's: under `enum: [1, 2]` a client
   that sends `1.0` is admitted and the tool is handed `1.0`, a float. A host that needs an
@@ -70,11 +67,10 @@ defmodule BeamMCP.Schema do
 
     * a string of 256 bytes or less is matched under a limit on the library's
       steps, 32 for each byte and 256 besides, over four times what ordinary patterns were
-      measured to need (5 steps a byte on OTP 28 and 29, 7 on OTP 27);
+      measured to need (5 steps a byte on OTP 28 and 29);
     * a longer string is matched with an allowance of work, 32
       reductions for each byte and 4,096 besides: about forty times what a pattern that
-      reads the string once spends on OTP 28 and 29 (0.06 to 0.81 a byte, measured), about
-      twenty-five times on OTP 27 (0.1 to 1.3);
+      reads the string once spends on OTP 28 and 29 (0.06 to 0.81 a byte, measured);
     * the pattern checks of one `validate/2` call may take a second between them, two
       microseconds for each byte they have read and eight for each check. Time is the one
       bound here that the machine's load can move; it is there for the work neither count
@@ -91,19 +87,17 @@ defmodule BeamMCP.Schema do
       string measured holds its call 1.0 to 1.6 s (the clock's second and one stretch
       without a yield), where a pattern that reads such a string once takes well under a
       millisecond: a host that cannot give a request that long bounds the string with
-      `maxLength` or leaves the construct out. On OTP 27 the rule is the
-      back-reference's alone: `\\X` is charged there as any read is, and that library has
-      no script runs;
+      `maxLength` or leaves the construct out;
     * a match may go 65,536 frames deep. A group that repeats (`(?:a|b)*`) keeps a frame
       for each repetition until the match ends, and none of the bounds above counts
-      memory: a megabyte of one letter against `^(?:a|b)*c` held 545 MB on OTP 28,
-      592 MB on OTP 29 and 789 MB on OTP 27 for the one check (resident, measured). At
+      memory: a megabyte of one letter against `^(?:a|b)*c` held 545 MB on OTP 28 and
+      592 MB on OTP 29 for the one check (resident, measured). At
       the limit a match holds 17 to 18 MB on OTP 28 and 29 for a pattern with no
       capturing group, 34 to 36 MB for one with eight and 78 to 120 MB for one with
-      thirty-two (a frame carries the captures), and 21 MB on OTP 27 whatever the groups.
+      thirty-two (a frame carries the captures).
       Under it a group of one letter is served to 32,766 repetitions, a group of four
-      (`(?:[A-Za-z0-9+/]{4})*`) to 262 KB and one of words to 109 KB (measured on all
-      three); a class (`[ab]*`) or a possessive group (`(?:a|b)*+`) keeps no frame for
+      (`(?:[A-Za-z0-9+/]{4})*`) to 262 KB and one of words to 109 KB (measured on both);
+      a class (`[ab]*`) or a possessive group (`(?:a|b)*+`) keeps no frame for
       each repetition and is served at any length.
 
   Past any of the first four the check is stopped and the call refused with `... could not
@@ -112,13 +106,9 @@ defmodule BeamMCP.Schema do
   hold`. A host whose pattern needs more anchors it, makes its repeated group possessive
   (`*+`), or bounds the string with `maxLength`, which is read first.
 
-  A short string, and on OTP 27 a long one too, is matched as one try from the start of the
-  string, behind a prefix that reads up to where the pattern would have begun: it answers as
-  the pattern does (measured on both libraries), and its work is one count where each
-  position of the string had its own. On OTP 27 that is also what keeps a long check
-  stoppable: that release's library (PCRE 8) can stop counting its work and stop yielding
-  in a match that tries more than one position, and a process in that state cannot be
-  stopped (measured: 7 runs of 12, five seconds each, for 100 KB).
+  A short string is matched as one try from the start of the string, behind a prefix that
+  reads up to where the pattern would have begun: it answers as the pattern does (measured),
+  and its work is one count where each position of the string had its own.
 
   Three kinds of pattern cannot be run as one try: one holding a backtracking verb
   (`(*PRUNE)` and the like), one that recurses into the whole of itself (`(?R)`), and one
@@ -127,25 +117,18 @@ defmodule BeamMCP.Schema do
   Whether a pattern holds a verb or such a recursion is the library's own reading, not a
   reading of the text: `\\(*`, `[(*]`, `[(*-9]` and an escaped backslash before `g<0>`
   hold neither (31 spellings that are characters and 23 that are tokens were each judged
-  as the library reads them on OTP 28 and 29, and on OTP 27 the 51 of them that compile
-  there). One place is known where the reading takes characters for a token, on OTP 27:
-  a lookbehind whose inner alternatives must be of one length, as in
-  `(?<=a(?:\\\\g<0|bcde))x` or `(?<=a(?:\\Q(?R\\E|bcd))x`; such a pattern is run as
-  these three kinds are. The first of the two holds the characters of a back-reference,
-  so the 16,384-byte rule holds it as well; the second is held to no length (measured,
-  each). (The three constructs of
+  as the library reads them on OTP 28 and 29). (The three constructs of
   the 16,384-byte rule above are looked for as characters anywhere in the pattern, so an
-  escaped backslash before a digit counts as a back-reference there.) From OTP 28 such a
-  pattern is matched plain at any length, under the allowance and the clock, in two
-  processes where a short string against any other pattern takes one. On OTP 27 it is
-  run plain, without a bound on its time (the frame limit holds there too).
+  escaped backslash before a digit counts as a back-reference there.) Such a pattern is
+  matched plain at any length, under the allowance and the clock, in two
+  processes where a short string against any other pattern takes one.
 
   Every match runs in a process of its own, which the caller watches and is not linked to.
   The runtime's library can end the process it runs in, past any `try`: a match that has
   given its time slice back and then meets a heap limit the pattern names
   (`(*LIMIT_HEAP=...)`), or a recursion that comes back to where it began (`(?R)`, `(?1)`),
   is raised as `internal_error`, which the runtime hands to no handler (read in the
-  runtime's source for OTP 27, 28 and 29, and measured on 28 and 29). Such a check is refused
+  runtime's source for OTP 28 and 29, and measured on both). Such a check is refused
   as not matching, which is what the library answers for the same match when it has not
   given its slice back, and the caller goes on. The runtime logs that end itself, as an
   error that carries the start of the string: that line is the runtime's, and only a
@@ -160,7 +143,7 @@ defmodule BeamMCP.Schema do
   @type result :: :ok | {:error, String.t()}
 
   # PCRE, brought as near ECMA-262 as its options go: `:unicode` without `:ucp` keeps `\d` and
-  # `\w` ASCII (on OTP 27, `\w` also takes the Latin-1 letters), and `:dollar_endonly` keeps
+  # `\w` ASCII, and `:dollar_endonly` keeps
   # `$` from matching before a trailing newline. No option gives ECMA-262's `\s` or `.`:
   # `:ucp` would make `\s` Unicode's White_Space (which has U+0085 and lacks U+FEFF) and take
   # `\d` and `\w` with it, and the newline options stop `.` at too little or too much. The
@@ -359,8 +342,7 @@ defmodule BeamMCP.Schema do
     Map.new(schema, fn
       {"pattern", pattern} ->
         {"pattern",
-         {Regex.compile!(pattern, @pattern_options), one_try(pattern), library(),
-          longest(pattern, library())}}
+         {Regex.compile!(pattern, @pattern_options), one_try(pattern), longest(pattern)}}
 
       {"enum", allowed} ->
         {"enum", {allowed, MapSet.new(allowed, &json_form/1)}}
@@ -563,39 +545,34 @@ defmodule BeamMCP.Schema do
   # (`(*sr:...)`), which walks all its group matched each time the group closes. An
   # ordinary read is charged a reduction for every 7 to 92 ns of work (22 patterns,
   # measured at 60 KB on OTP 27, 28 and 29). On PCRE2 `\X` is charged one for 84,000 ns, a
-  # back-reference one for up to 3,800 and a script run one for 144,000 (at 16 KB); on
-  # PCRE 8 a back-reference one for 10,000 (`\X` is charged there as any read is, and
-  # there are no script runs). The three are where OTP 28's source for the library charges
+  # back-reference one for up to 3,800 and a script run one for 144,000 (at 16 KB). The
+  # three are where OTP 28's source for the library charges
   # nothing for a loop over the string (read whole, not run), and generated patterns found
   # no fourth: 3,485 on OTP 28 and 2,252 on OTP 29 against ten strings of 16 KB each (a
   # third of them made of PCRE2's own constructs), every one charged too little holding
-  # one of them; on OTP 27, 1,233, where the seven charged too little without a
-  # back-reference are the counting fault below. The cost of such a step grows with the
-  # string, and a match
+  # one of them. The cost of such a step grows with the string, and a match
   # yields only when its charge is spent, so on a long string it does not yield for seconds, and
   # a process that does not yield answers no question, cannot be killed, and holds the
   # timers of its scheduler: no allowance and no clock stops it. Measured on the 1.0.2
   # candidate, whose clock was at 3.1 s for a megabyte: `\X[0-9]` against a letter and a
   # megabyte of combining marks, 25.7 s; `(?i)(\p{L}*)\1[0-9]` against a megabyte of one
-  # letter, 9.1 s; `^(*sr:\p{L}*)!!` against 200 KB of one letter, 44 s (all PCRE2);
-  # `^(a*)\1b` on PCRE 8, 0.55 s late at 256 KB.
+  # letter, 9.1 s; `^(*sr:\p{L}*)!!` against 200 KB of one letter, 44 s (all PCRE2).
   #
   # What cannot be stopped is not started. A pattern holding one of them is run against a
   # string of @uncharged_bytes or less, and a longer string is refused. At that length the
   # clock below ends what the allowance does not see, at the match's next yield: the worst
-  # string measured held its call 1.0 to 1.6 s on PCRE2 (the clock's second and then one
-  # stretch of up to 0.55 s without a yield) and 1.0 to 1.1 s on PCRE 8.
+  # string measured held its call 1.0 to 1.6 s (the clock's second and then one stretch of
+  # up to 0.55 s without a yield).
   #
   # FRAMES. None of the three counts memory. A group that repeats (`(?:a|b)*`, `(\w+\s?)*`)
   # keeps a frame for each repetition until the match ends, so that it can come back to
-  # it, and a megabyte of one letter against `^(?:a|b)*c` held 545 to 592 MB on PCRE2 and
-  # 789 MB on PCRE 8 for the one check (resident, measured), for 0.1 to 0.3 s: far inside
+  # it, and a megabyte of one letter against `^(?:a|b)*c` held 545 to 592 MB for the one
+  # check (resident, measured), for 0.1 to 0.3 s: far inside
   # the allowance. The library counts how deep its frames go and has a limit for it, ten
   # million by default; a check runs under @frames. At that depth a match was measured
-  # holding 17 to 18 MB on PCRE2 for a pattern with no capturing group, 34 to 36 MB for one
-  # with eight and 78 MB (OTP 28) or 120 MB (OTP 29) for one with thirty-two (a frame
-  # carries the captures), and 21 MB on PCRE 8 whatever the groups: for eight groups or
-  # fewer, under the 49 MiB that decoding a body at the cap may hold. Under it a group of
+  # holding 17 to 18 MB for a pattern with no capturing group, 34 to 36 MB for one with
+  # eight and 78 MB (OTP 28) or 120 MB (OTP 29) for one with thirty-two (a frame carries the
+  # captures): for eight groups or fewer, under the 49 MiB that decoding a body at the cap may hold. Under it a group of
   # one letter is served to 32,766 repetitions, one of four
   # (`(?:[A-Za-z0-9+/]{4})*`) to 262 KB, words to 109 KB (measured); a class
   # (`[ab]*`) and a group that gives nothing back (`(?:a|b)*+`) keep no frame for each
@@ -607,14 +584,15 @@ defmodule BeamMCP.Schema do
   #   * A string of @inline_bytes or less is run as ONE TRY, under a limit of
   #     @steps_per_byte steps for each byte and @steps_base besides. One try is the pattern
   #     with `(?s:.*?)` in front, anchored: it matches exactly where the pattern matches
-  #     anywhere (4,224 generated patterns against nine strings each on PCRE 8 and on PCRE2,
+  #     anywhere (4,224 generated patterns against nine strings each, on PCRE2 and on OTP 27's
+  #     PCRE 8,
   #     and 30 ordinary patterns against 57 short strings: no answer differs), and its one
   #     try is one count against the limit, where each position had a count of its own.
-  #     Ordinary patterns need 5 steps a byte at most on PCRE2 and 7 on PCRE 8 (measured), so
+  #     Ordinary patterns need 5 steps a byte at most (measured), so
   #     the limit is over four times that. At this length a step reads 256 bytes at most.
   #   * A longer string is matched with an allowance of @reductions_per_byte reductions for
-  #     each byte and @reductions_base besides: about forty times what a single read spends
-  #     on PCRE2, about twenty-five on PCRE 8. The answer comes back with what it spent, and
+  #     each byte and @reductions_base besides: about forty times what a single read spends.
+  #     The answer comes back with what it spent, and
   #     the allowance is applied to that figure, not to when the watch happened to look: the
   #     same string against the same pattern is answered the same way every time.
   #   * The whole call has a clock: @clock_base_us microseconds, @clock_us_per_byte for
@@ -635,9 +613,9 @@ defmodule BeamMCP.Schema do
   # is given the error: the runtime's code for a match that comes back from a yield has no
   # case for two of the library's answers (its heap limit, which a pattern may set with
   # `(*LIMIT_HEAP=n)`, and a recursion that loops, `(?R)` or `(?1)` reached again where it
-  # began; on PCRE 8 the second only) and raises `internal_error` for them, an error the
+  # began) and raises `internal_error` for them, an error the
   # runtime marks as one no handler gets. The same answers before any yield are "no match".
-  # Read in erl_bif_re.c and beam_common.c for OTP 27, 28 and 29; measured on 28 and 29: a
+  # Read in erl_bif_re.c and beam_common.c for OTP 28 and 29, and measured on both: a
   # match in the caller ended the caller on the 31st string of 250 bytes, and 200,000
   # bytes ended it every time. So:
   #
@@ -658,45 +636,27 @@ defmodule BeamMCP.Schema do
   # host's GenServer) is left no message of any kind. A match the runtime ended is "no
   # match", as the library has it before a yield. The runtime logs that end itself.
   #
-  # ON OTP 27, whose library is PCRE 8, the count of reductions can stop in a plain match: a
-  # try at one position that ends having spent exactly what was left of its time slice
-  # leaves the library's own limit at zero, which it reads as none, and every later position
-  # of the same match runs uncounted and without yielding. The process cannot be asked what
-  # it spent, cannot be stopped, and holds its scheduler to the end (measured: 100 KB of
-  # digits, 7 runs of 12, five seconds each; a timer on the same scheduler did not fire
-  # meanwhile). It takes a second try, so there a long string too is run as one try (12 runs
-  # of 12 interruptible, the same count each time, 0.1 to 1.3 reductions a byte for a single
-  # read), with the step limit raised to what the allowance could spend, so that the
-  # allowance is the bound.
+  # OTP 27 IS NOT RUN. Its library, PCRE 8, could stop counting reductions in a plain match
+  # and stop yielding, and a process in that state could not be stopped (measured: 100 KB of
+  # digits, 7 runs of 12, five seconds each). 1.0.2 ran every long string there as one try
+  # to keep it stoppable; from 1.1.0 the floor is OTP 28 (mix.exs), and that path is gone.
   #
   # THREE KINDS OF PATTERN CANNOT BE RUN AS ONE TRY: one holding a backtracking verb
   # (`(*PRUNE)`), one that recurses into the whole of itself (`(?R)`, `(?0)`, `\g<0>`), and
   # one the library will not compile with a group around it (an unclosed `\Q`, a `#` comment
-  # under `(?x)` to the end). On PCRE2 such a pattern is run plain in the process, at any
-  # length, under the allowance and the clock. On PCRE 8 it is run plain with neither,
-  # short or long: its time is unbounded on that release (its frames are not).
+  # under `(?x)` to the end). Such a pattern is run plain in the process, at any length,
+  # under the allowance and the clock.
   @inline_bytes 256
   @steps_per_byte 32
   @steps_base 256
   @reductions_per_byte 32
   @reductions_base 4_096
   @watch_ms 1
-  # A reduction is ten of the library's loop counts on PCRE 8, and a step is at least one.
-  @steps_per_reduction 10
-  @steps_default 10_000_000
-  @steps_most 1_000_000_000
   @clock_base_us 1_000_000
   @clock_us_per_byte 2
   @clock_us_per_check 8
   @uncharged_bytes 16_384
   @frames 65_536
-
-  defp library do
-    case :re.version() do
-      "8." <> _ -> :pcre8
-      _later -> :pcre2
-    end
-  end
 
   defp one_try(pattern) do
     with false <- whole_pattern?(pattern),
@@ -720,20 +680,13 @@ defmodule BeamMCP.Schema do
   # is compiled once more with characters put inside the mark that no token can hold (`Z`
   # after `(?`, which is no group the library knows; `!` where a group's number or name
   # goes). Where the mark stood as characters (escaped, quoted, in a class, in a comment)
-  # the pattern still compiles; where it stood as a token it cannot. NOT IN EVERY PLACE:
-  # the changed copy is longer by what was put in, and a place where length counts can
-  # refuse it for that. One is known and measured. PCRE 8 (OTP 27) holds the alternatives
-  # of a group inside a lookbehind to one length, so `(?<=a(?:\\g<0|bcde))x` (an escaped
-  # backslash before `g<0`) compiles and its changed copy does not: the pattern is taken
-  # for one that calls itself and run plain, which on OTP 27 is not bounded. That
-  # spelling holds `\g`, so the byte rule below holds it to @uncharged_bytes all the same;
-  # `(?<=a(?:\Q(?R\E|bcd))x` is the same place with none of that rule's characters, and
-  # is run plain against a string of any length (measured, each, with a pattern beside it
-  # that differs by one letter, holds no mark and is run as one try). On OTP 28
-  # and 29 (PCRE2 10.48, 10.47) both are read as characters (measured). The
-  # reading errs that way only: no token was read as characters (the 23 measured). It is
-  # not cut a fifth time for this; what would lift it is the library saying what it
-  # read. THE MARK ITSELF IS
+  # the pattern still compiles; where it stood as a token it cannot. The changed copy is
+  # longer by what was put in, so a place where length counts could refuse it for that and
+  # take characters for a token: one such place was measured on OTP 27's PCRE 8 (a group
+  # inside a lookbehind, `(?<=a(?:\Q(?R\E|bcd))x`), and on OTP 28 and 29 (PCRE2 10.48,
+  # 10.47) it is read as characters (measured). No token was read as characters (the 23
+  # measured). What would settle it for good is the library saying what it read. THE MARK
+  # ITSELF IS
   # KEPT WHOLE, first character to last: a third cut replaced it, and in a class where its
   # last character began a range (`[(*-9]`, `[(?0-9]`) the replacement made a range out of
   # order, the pattern stopped compiling and an ECMA-262 class was taken for a verb. That
@@ -742,7 +695,7 @@ defmodule BeamMCP.Schema do
   # with the shortest token of its kind in that spelling: if the library ever comes to
   # compile that, every pattern holding the mark is taken to hold the token. (Measured:
   # 31 spellings that are characters and 23 that are tokens, each judged as the library
-  # reads it on PCRE2 10.48 and 10.47, and on PCRE 8.45 the 51 of them it compiles.)
+  # reads it on PCRE2 10.48 and 10.47.)
   @whole_marks [
     {"(*", "(?Z*", "(?Z*F)"},
     {"(?R", "(?ZR", "(?ZR)"},
@@ -764,7 +717,7 @@ defmodule BeamMCP.Schema do
   # The longest string a pattern is run against: any, but for a pattern holding a
   # construct the library charges too little for (above). A back-reference in any of its
   # spellings (`\g` and `\k` are taken whole: what else they spell is not ECMA-262), and
-  # a script run in its four (PCRE 8 has none, and refuses the pattern). The characters
+  # a script run in its four. The characters
   # are looked for ANYWHERE in the pattern: an escaped backslash before a digit (`\\1`) or
   # `\X` inside a quotation counts, and such a pattern refuses a long string it could have
   # been run against. That is the direction this errs in on purpose: a reading that can
@@ -772,14 +725,14 @@ defmodule BeamMCP.Schema do
   @back_references ["\\1", "\\2", "\\3", "\\4", "\\5", "\\6", "\\7", "\\8", "\\9"] ++
                      ["\\g", "\\k", "(?P="]
   @script_runs ["(*sr:", "(*script_run:", "(*asr:", "(*atomic_script_run:"]
-  @uncharged %{pcre2: ["\\X" | @back_references] ++ @script_runs, pcre8: @back_references}
+  @uncharged ["\\X" | @back_references] ++ @script_runs
 
-  defp longest(pattern, library),
-    do: if(String.contains?(pattern, @uncharged[library]), do: @uncharged_bytes, else: :any)
+  defp longest(pattern),
+    do: if(String.contains?(pattern, @uncharged), do: @uncharged_bytes, else: :any)
 
   # One check, on the call's clock: refused before it starts if the clock is spent, and
   # after it if it spent the clock. `validate/2` starts the clock.
-  defp matched({_plain, _one_try, _library, longest}, value)
+  defp matched({_plain, _one_try, longest}, value)
        when is_integer(longest) and byte_size(value) > longest,
        do: :over
 
@@ -803,30 +756,18 @@ defmodule BeamMCP.Schema do
   end
 
   # A short string: one try under a step limit, in a process the caller watches.
-  defp within({_plain, one_try, _library, _longest}, value, _until)
+  defp within({_plain, one_try, _longest}, value, _until)
        when one_try != nil and byte_size(value) <= @inline_bytes do
     steps = @steps_per_byte * byte_size(value) + @steps_base
     alone(fn -> run_once(one_try, value, steps) end)
   end
 
-  # PCRE 8 and no one-try form: plain, with no bound on its time (the moduledoc says so).
-  defp within({plain, nil, :pcre8, _longest}, value, _until),
-    do: guarded(fn -> run(plain, value) end, :unbounded, :unbounded)
-
-  defp within({plain, one_try, library, _longest}, value, until) do
+  # A longer string, or a pattern with no one-try form: plain, under the allowance and the
+  # clock.
+  defp within({plain, _one_try, _longest}, value, until) do
     allowance = @reductions_per_byte * byte_size(value) + @reductions_base
-
-    match =
-      case library do
-        :pcre8 -> fn -> run_once(one_try, value, raised(allowance)) end
-        :pcre2 -> fn -> run(plain, value) end
-      end
-
-    guarded(match, allowance, until)
+    guarded(fn -> run(plain, value) end, allowance, until)
   end
-
-  defp raised(allowance),
-    do: (allowance * @steps_per_reduction) |> max(@steps_default) |> min(@steps_most)
 
   # A match whose own limit is its bound (one try, a short string, a step limit): one
   # process. It ends with its answer as its reason, so the answer and the news that the
@@ -873,7 +814,6 @@ defmodule BeamMCP.Schema do
     end
   end
 
-  # `:unbounded` is past every count and every time: a number sorts before an atom.
   defp watch(matcher, caller_gone, allowance, until) do
     receive do
       {:matched, answer, spent} ->
@@ -886,7 +826,7 @@ defmodule BeamMCP.Schema do
       {:DOWN, ^caller_gone, :process, _pid, _reason} ->
         exit(:caller_gone)
     after
-      if(allowance == :unbounded, do: :infinity, else: @watch_ms) ->
+      @watch_ms ->
         case Process.info(matcher, :reductions) do
           {:reductions, spent} when spent <= allowance ->
             if System.monotonic_time(:microsecond) > until,
@@ -903,7 +843,7 @@ defmodule BeamMCP.Schema do
   # before the exit, so it is read before the exit. A match that had already ended by
   # itself with no answer was ended by the runtime. Like `watch/4` and `answered/3`, it
   # ends the watching process with the answer as its reason and does not return.
-  @spec stopped(pid(), non_neg_integer() | :unbounded) :: no_return()
+  @spec stopped(pid(), non_neg_integer()) :: no_return()
   defp stopped(matcher, allowance) do
     Process.exit(matcher, :kill)
 

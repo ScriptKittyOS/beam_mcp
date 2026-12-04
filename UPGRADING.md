@@ -17,6 +17,16 @@ The package follows semantic versioning: an incompatible change to any line of
 `docs/public-api.txt` ships only in a major, after three minors of `@deprecated` warning; a
 minor adds and deprecates; a patch fixes. Pin `~> 1.0`.
 
+## From `1.0.2` to `1.1.0`: the OTP 28 floor
+
+No line of `docs/public-api.txt` changes, and the pin stays `~> 1.0`. A support floor moves at a
+minor (`docs/api-stability.md`, "Support floors"). Each row has its entry in `CHANGELOG.md` under
+`1.1.0`.
+
+| who | what changes | what to do |
+| --- | --- | --- |
+| a host on Erlang/OTP 27, or on Elixir 1.17 or 1.18 before 1.18.4 | `mix.exs` refuses the build: the floor is OTP 28 and Elixir 1.18.4. On OTP 27 a stdio line that is not UTF-8 was served as Latin-1, and a schema's pattern check could not always be stopped | move to OTP 28.5.0.9 or later and Elixir 1.18.4 or later; or pin `~> 1.0.2`, whose page says what OTP 27 does not hold, and which receives no further fixes (`SECURITY.md`) |
+
 ## From `1.0.1` to `1.0.2`: a patch whose fixes change some answers
 
 No line of `docs/public-api.txt` changes, and the pin stays `~> 1.0`. `1.0.2` is a security
