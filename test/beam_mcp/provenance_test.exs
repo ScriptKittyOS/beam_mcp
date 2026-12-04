@@ -921,11 +921,19 @@ defmodule BeamMCP.ProvenanceTest do
 
     assert page =~ "## The release signature"
 
+    # The tool, its lock and this page name one signer version: a bump that moves one and not
+    # the others would install a version nobody pinned, or tell the reader the wrong one.
     script = File.read!("tools/release_signature.exs")
-    assert script =~ ~s(Mix.install([{:beam_mcp_signer, "== 0.5.0"}])
+
+    [_, pinned] =
+      Regex.run(~r/^Mix\.install\(\[\{:beam_mcp_signer, "== (\d+\.\d+\.\d+)"\}\],$/m, script)
 
     assert File.read!("tools/release_signature.lock") =~
-             ~s("beam_mcp_signer": {:hex, :beam_mcp_signer, "0.5.0")
+             ~s("beam_mcp_signer": {:hex, :beam_mcp_signer, "#{pinned}")
+
+    assert script =~ "# THE TOOL is beam_mcp_signer #{pinned} from hex.pm"
+    assert page =~ "The tool is `beam_mcp_signer` `#{pinned}` from hex.pm"
+    assert Version.match?(pinned, "~> 1.0")
   end
 
   test "release-keys/ holds exactly the two release keys, each named by its fingerprint, and the page lists them" do
