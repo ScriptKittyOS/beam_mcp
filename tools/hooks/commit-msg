@@ -16,7 +16,8 @@
 set -uo pipefail
 msg="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 here="$(cd "$(dirname "$0")" && pwd)"
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 # An install from before 1.0.2 pointed core.hooksPath at the tracked tools/hooks, where git
 # runs any hook a checked-out branch adds. Under it this file runs as the tracked one, would
 # compare itself with itself and say nothing: so it names the setting and stops.

@@ -67,7 +67,7 @@ defmodule BeamMCP.Transport.StdioTest do
   @tag timeout: 60_000
   test "over a real pipe, non-ASCII bytes travel both ways unchanged and no request is lost" do
     dir =
-      Path.join(System.tmp_dir!(), "beam_mcp-stdio-pipe-#{System.unique_integer([:positive])}")
+      BeamMCP.TestTmp.dir!("beam_mcp-stdio-pipe")
 
     File.mkdir_p!(dir)
 
@@ -652,7 +652,7 @@ defmodule BeamMCP.Transport.StdioTest do
   # server has. Standard error is folded in, so a caller sees the transport's own reports too.
   defp over_pipe(input) do
     dir =
-      Path.join(System.tmp_dir!(), "beam_mcp-stdio-pipe-#{System.unique_integer([:positive])}")
+      BeamMCP.TestTmp.dir!("beam_mcp-stdio-pipe")
 
     File.mkdir_p!(dir)
 

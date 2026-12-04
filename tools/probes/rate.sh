@@ -11,7 +11,8 @@
 # Output is never filtered through grep on the way to the archive. CONVENTIONS.md: a verbatim
 # archive is written by a command that fetches it, or it does not exist.
 set -u
-cd "$(git rev-parse --show-toplevel)" || exit 1
+# `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
+_top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
 out="$1"; n="$2"; mc="$3"; load="${4:-0}"
 {
   echo "== $(basename "$out" .txt) =="

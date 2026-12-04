@@ -655,7 +655,7 @@ defmodule BeamMCP.ThreatModelTest do
       # ExUnit skipped, and a describetag is block-wide. The fixture modules register nothing
       # with the runner.
       dir =
-        Path.join(System.tmp_dir!(), "beam_mcp_citation_#{System.unique_integer([:positive])}")
+        BeamMCP.TestTmp.dir!("beam_mcp_citation")
 
       File.mkdir_p!(Path.join(dir, "test"))
 
