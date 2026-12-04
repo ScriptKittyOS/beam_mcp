@@ -35,6 +35,9 @@ defmodule BeamMCP.Cursor do
 
   @version 1
 
+  # The values of the one object `encode/2` writes: the object, and three keys with a value each.
+  @values 7
+
   @typedoc "The list a cursor belongs to. One atom per paginated method."
   @type kind :: atom()
 
@@ -69,9 +72,13 @@ defmodule BeamMCP.Cursor do
     with {:ok, json} <- Base.url_decode64(cursor, padding: false),
          # The wire's one JSON reader (the nesting bound, then the repeated-key refusal), not a
          # bare decoder call: the cursor is client bytes like any other. Before 0.10.1 a
-         # cursor carried a nest the body itself would have been refused for.
+         # cursor carried a nest the body itself would have been refused for. And held to the
+         # seven values every cursor `encode/2` writes carries (an object, three keys and
+         # their values), counted before anything is built: through 1.0.2 a cursor near the
+         # body cap was a JSON array decoded in full, up to 48 MiB of heap, before its shape
+         # refused it.
          {:ok, %{"v" => @version, "k" => k, "a" => key}} when is_binary(k) and is_binary(key) <-
-           BeamMCP.JSON.decode(json) do
+           BeamMCP.JSON.decode(json, @values) do
       cond do
         # One position, one spelling. Everything above reads more than encode/2 writes:
         # Base64 with padding or with the unused bits of its last character set, JSON with

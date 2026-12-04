@@ -389,8 +389,28 @@ the connection is clean, and an ordinary response is possible.
   Decoding it costs more, for the tens of milliseconds a decode takes: a 1 MiB body made of the
   shortest values (262,143 one-byte strings) needs a heap of 49 MiB to decode and leaves a
   value of about 10 MiB for as long as the handler runs, while a body that is one long string
-  adds almost nothing (measured on OTP 28 and 29, shape by shape in the threat model). Size a
-  host by the decoded figure. The concurrent-request ceiling is
+  adds almost nothing (measured on OTP 28 and 29, shape by shape in the threat model). So a
+  request is held to a count of values before it is decoded: 16,384, and for a `tools/call`
+  that many plus what the tool's `inputSchema` admits in its arguments (`maxItems` times
+  `items`; the declared properties under `additionalProperties: false`; `maxProperties` times
+  the largest property). Each value is one, each key one more. A body past its count is
+  refused with -32600 before anything is built. The heap a decode needs, by count and at the
+  cap (OTP 28 and 29):
+
+  | the body | heap to decode |
+  | --- | --- |
+  | 16,384 values | 2 to 4 MiB |
+  | 65,536 values | 5 to 9 MiB |
+  | 131,072 values | 14 to 18 MiB |
+  | 1 MiB of empty objects (349,524) | 22 MiB |
+  | 1 MiB of single digits (524,287) | 28 MiB |
+  | 1 MiB of short floats (262,143) or of `{"k":0}` (131,071) | 41 MiB |
+  | 1 MiB of one-byte strings (262,143) | 49 MiB |
+  | 1 MiB that is one string | under 2 MiB |
+
+  A tool whose schema bounds nothing admits what the cap does, which is how a tool that takes
+  a vector or a table is still served. Size a host by the largest count its tools admit, or by
+  the decoded figure for a tool that bounds nothing. The concurrent-request ceiling is
   your HTTP server's. For `Bandit`/`ThousandIsland` the number of *connections* is
   `num_acceptors * num_connections`, defaulting to 100 × 16,384 = **1,638,400**, and over
   HTTP/1 a connection carries one request at a time. HTTP/2 is on by default on the same

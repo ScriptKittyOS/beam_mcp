@@ -43,6 +43,29 @@ All notable changes to this project are documented here. The format follows
   `--offline`, or fetch the list yourself and pass `--revocations`. Nothing in the package
   changes.
 
+- **A request is held to a count of values before it is decoded.** The walk that bounds a
+  body's nesting now also counts its values (each string, number, `true`, `false`, `null`,
+  object and array is one, each key one more), exactly and without building anything. A
+  request may carry 16,384, and a `tools/call` that many plus what the named tool's
+  `inputSchema` admits in its arguments: an array's `maxItems` times its `items`, an object's
+  declared properties under `additionalProperties: false`, or `maxProperties` times the
+  largest property. A body over 16,384 values is first read by OTP's `:json` keeping only its
+  `id`, `method` and `params.name` (1 MiB of heap at the 1 MiB cap), and one over its count is
+  answered -32600 with its id, `Request body carries N values, past the M it may`, on both
+  transports; over stdio the next line is then read. A catalog that raises while the count
+  is asked is a host fault (500 and -32603 over HTTP, -32603 over stdio), as elsewhere. A
+  cursor is held to the seven values the server writes into one. Measured on OTP 28 and 29:
+  16,384 values need a heap of 2 to 4 MiB to decode, 65,536 need 5 to 9, and a 1 MiB body
+  of one-byte strings 49; refusing that body takes 1 MiB. A tool whose schema bounds nothing
+  admits what the 1 MiB cap does, so a tool taking a vector or a table is served as before.
+  How to tell whether you are affected: a client sends a body of more than 16,384 values to
+  a method other than `tools/call`, or to a tool the catalog does not list (it now gets
+  -32600 where it got the method's answer or -32601); or a `tools/call` carries more values
+  than its tool's schema admits, which the schema check refused before, and which is now
+  -32600 before the decode rather than the tool's error result after it; or a host runs a
+  server module above the core that serves tools its `:catalog` does not list, which now
+  admit 16,384 values a request.
+
 ### Changed
 
 - **Release tags from `v1.1.0` are signed with an ECDSA P-384 key** (was Ed25519). Either

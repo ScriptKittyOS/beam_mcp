@@ -134,7 +134,7 @@ defmodule BeamMCP.Transport.Stdio do
     validate_server!(server)
 
     byte_exact!()
-    loop(server, server.new(server_opts))
+    loop(server, server.new(server_opts), values(Keyword.get(server_opts, :catalog)))
   end
 
   # The wire is bytes, and the device is made to move them unchanged before the first read.
@@ -192,21 +192,21 @@ defmodule BeamMCP.Transport.Stdio do
 
   # Through `server` and no literal: a call naming BeamMCP.Server in this loop would serve the
   # default whatever the host passed, and a census over the transports refuses one.
-  defp loop(server, state) do
-    case read_message() do
+  defp loop(server, state, max) do
+    case read_message(max) do
       :eof ->
         :ok
 
       {:ok, message} ->
         case serve(server, state, message) do
-          {:cont, next_state} -> loop(server, next_state)
+          {:cont, next_state} -> loop(server, next_state, max)
           :stop -> :ok
         end
 
       # A frame this reader placed to its last byte and will not serve.
       {:error, reason} ->
         write_message(refusal(reason))
-        loop(server, state)
+        loop(server, state, max)
 
       # Something this reader cannot place. It is answered, and nothing after it is served:
       # any next read would frame the rest by a guess. The stop is the input's, not the
@@ -315,6 +315,13 @@ defmodule BeamMCP.Transport.Stdio do
   defp refusal({:number_too_long, max}),
     do: error(nil, -32_600, "Request body carries a number longer than #{max} characters")
 
+  # Answered with the request's id when the body names one, once, as a string or an integer:
+  # the survey that asked for the count read it, so the client can match the refusal.
+  defp refusal({:value_count, values, max, id}),
+    do: error(id, -32_600, "Request body carries #{values} values, past the #{max} it may")
+
+  defp refusal({:host_fault, id}), do: error(id, -32_603, "Internal error")
+
   # A size refusal is -32600, as the HTTP transport's is: one vector, one code on every
   # transport. Only bytes that are not JSON are a parse error.
   defp refusal(:frame_too_large),
@@ -354,11 +361,11 @@ defmodule BeamMCP.Transport.Stdio do
   # This previously implemented LSP framing (Content-Length headers), so no conformant
   # MCP client could complete a handshake. Content-Length is still accepted on read so
   # existing callers keep working, but responses are always newline-delimited.
-  defp read_message do
+  defp read_message(max) do
     case read_line() do
       :eof -> :eof
       {:error, _reason} -> {:halt, :read_failed}
-      {:line, line, :lf} -> message_in(line)
+      {:line, line, :lf} -> message_in(line, max)
       {:line, _line, :eof} -> {:halt, :truncated_line}
       {:too_long, %{head: head}} -> {:halt, over_long(head)}
     end
@@ -379,15 +386,19 @@ defmodule BeamMCP.Transport.Stdio do
   # with a space in front) had the frame's body served line by line. The 1.0.2 candidate
   # listed such spellings; a review found more (U+3000 in front, a megabyte in front), and a
   # list has no last entry. So there is none: JSON, or the end.
-  defp message_in(line) do
+  defp message_in(line, max) do
     cond do
-      line in ["", "\r"] -> read_message()
-      content_length_header?(line) -> read_legacy_framed(line)
+      line in ["", "\r"] -> read_message(max)
+      content_length_header?(line) -> read_legacy_framed(line, max)
       bare_carriage_return?(line) -> {:halt, :carriage_return}
-      true -> line |> without_line_end() |> decode() |> or_halt()
+      true -> line |> without_line_end() |> decode(max) |> or_halt()
     end
   end
 
+  # A line the reader placed and holds whole, refused only for what it carries, is answered
+  # and the next line read: its framing was never in doubt.
+  defp or_halt({:error, {kind, _, _, _}} = refused) when kind == :value_count, do: refused
+  defp or_halt({:error, {:host_fault, _id}} = refused), do: refused
   defp or_halt({:error, reason}), do: {:halt, reason}
   defp or_halt(decoded), do: decoded
 
@@ -465,7 +476,29 @@ defmodule BeamMCP.Transport.Stdio do
   defp carriage_returns(true, false), do: :end
   defp carriage_returns(false, false), do: :none
 
-  defp decode(body), do: BeamMCP.JSON.decode(body)
+  # The values a body may carry are the catalog's answer for it, as on the HTTP transport
+  # (`BeamMCP.Catalog.max_values/2`). The catalog is host code: a fault in it is logged as
+  # every host fault here is, and answered -32603 with the request's id.
+  defp decode(body, max) do
+    case BeamMCP.JSON.decode(body, max) do
+      {:error, {:budget, {:host_fault, kind, reason, stacktrace}, id}} ->
+        report(BeamMCP.Fault.line(kind, reason, stacktrace))
+        {:error, {:host_fault, id}}
+
+      decoded ->
+        decoded
+    end
+  end
+
+  defp values(catalog) do
+    fn survey ->
+      try do
+        BeamMCP.Catalog.max_values(catalog, survey)
+      catch
+        kind, reason -> {:host_fault, kind, reason, __STACKTRACE__}
+      end
+    end
+  end
 
   # Only the prefix is downcased: `String.downcase/1` over the whole line builds a list per
   # character, and on a 1 MiB line that was 40 MiB of heap for a fifteen-byte question (a
@@ -503,7 +536,7 @@ defmodule BeamMCP.Transport.Stdio do
   #   * a header line over the line bound, or a length over the cap: the stated bytes are read
   #     and dropped in chunks, never buffered, the frame is refused by name, the loop goes on;
   #   * otherwise the stated bytes are the body.
-  defp read_legacy_framed(first_line) do
+  defp read_legacy_framed(first_line, max) do
     with true <- String.ends_with?(first_line, "\r"),
          <<_name::binary-size(@content_length_bytes), value::binary>> =
            without_line_end(first_line),
@@ -514,7 +547,7 @@ defmodule BeamMCP.Transport.Stdio do
         :repeated -> {:halt, :repeated_content_length}
         _placed when length > @max_body_bytes -> drain_frame(length, :declared_frame_too_large)
         :long_header -> drain_frame(length, :frame_too_large)
-        :exact -> read_legacy_body(length)
+        :exact -> read_legacy_body(length, max)
       end
     else
       false -> {:halt, :invalid_frame_header}
@@ -609,14 +642,14 @@ defmodule BeamMCP.Transport.Stdio do
   # The stated length is the frame. A body the input ends inside is not one: until 1.0.2 it
   # was decoded and served, though a reader in front that waits for the stated bytes never
   # held a whole frame to look at. A length of nothing asks the device for nothing.
-  defp read_legacy_body(0), do: decode("")
+  defp read_legacy_body(0, max), do: decode("", max)
 
-  defp read_legacy_body(length) do
+  defp read_legacy_body(length, max) do
     case read_upto(length) do
       :eof -> {:halt, :truncated_frame}
       {:error, _reason} -> {:halt, :read_failed}
       body when byte_size(body) < length -> {:halt, :truncated_frame}
-      body -> decode(body)
+      body -> decode(body, max)
     end
   end
 

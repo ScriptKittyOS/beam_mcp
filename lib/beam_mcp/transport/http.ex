@@ -487,7 +487,7 @@ if Code.ensure_loaded?(Plug) do
     defp handle(conn, opts) do
       with {:ok, body, conn} <- before_body(conn, opts),
            {:ok, conn} <- authorize_body(conn, body, opts.authorize_body),
-           {:ok, conn, message} <- decode(conn, body),
+           {:ok, conn, message} <- decode(conn, body, opts),
            {:ok, conn} <- check_headers(conn, message, opts) do
         dispatch(conn, message, opts)
       else
@@ -1149,45 +1149,72 @@ if Code.ensure_loaded?(Plug) do
        error(nil, -32_600, "Request body not received within #{read_timeout} ms")}
     end
 
-    defp decode(conn, "") do
+    defp decode(conn, "", _opts) do
       {:refused, conn, 400, error(nil, -32_700, "Parse error: empty body")}
     end
 
-    # `BeamMCP.JSON.decode/1` bounds the nesting before the decoder runs; the body has been
-    # read in full by now (it is under the size cap), so this refusal keeps the connection.
-    defp decode(conn, body) do
-      case BeamMCP.JSON.decode(body) do
+    # `BeamMCP.JSON.decode/2` bounds the nesting, the numbers and the values before the decoder
+    # runs; the body has been read in full by now (it is under the size cap), so this refusal
+    # keeps the connection. The values a body may carry are the catalog's answer for it
+    # (`BeamMCP.Catalog.max_values/2`), the stdio transport's too; the catalog is host code,
+    # so it is asked through the guard every host call goes through, and a fault in it is
+    # answered as one.
+    defp decode(conn, body, opts) do
+      catalog = opts.server_opts[:catalog]
+
+      max = fn survey ->
+        host_call(fn -> BeamMCP.Catalog.max_values(catalog, survey) end)
+      end
+
+      case BeamMCP.JSON.decode(body, max) do
+        {:error, reason} -> {:refused, conn, refused_status(reason), refusal(reason)}
+        {:ok, message} -> decoded(conn, message)
+      end
+    end
+
+    defp decoded(conn, message) do
+      case message do
         # An id is a string or an integer (the rule and its reasons are on the core's first
         # clause for a message). Refused here, ahead of the header checks, because each of
         # those answers with the message's id, and what is not an id is not handed back.
-        {:ok, %{"id" => id}} when not (is_binary(id) or is_integer(id)) ->
+        %{"id" => id} when not (is_binary(id) or is_integer(id)) ->
           {:refused, conn, 400,
            error(nil, -32_600, "Invalid Request: id must be a string or an integer")}
 
-        {:ok, %{} = message} ->
+        %{} ->
           {:ok, conn, message}
 
-        {:ok, other} ->
+        other ->
           {:refused, conn, 400,
            error(nil, -32_600, "Expected a JSON object, got #{BeamMCP.JSON.type_of(other)}")}
-
-        {:error, {:nesting, _depth, max}} ->
-          {:refused, conn, 400,
-           error(nil, -32_600, "Request body nests deeper than #{max} levels")}
-
-        {:error, {:duplicate_key, key}} ->
-          {:refused, conn, 400,
-           error(nil, -32_600, "Request body repeats a key: duplicate key #{inspect(key)}")}
-
-        # Valid JSON, refused by a bound: -32600 naming it, as the two above, not a parse error.
-        {:error, {:number_too_long, max}} ->
-          {:refused, conn, 400,
-           error(nil, -32_600, "Request body carries a number longer than #{max} characters")}
-
-        {:error, _} ->
-          {:refused, conn, 400, error(nil, -32_700, "Parse error: body is not valid JSON")}
       end
     end
+
+    # A fault in the host's catalog, met while the count was asked, is the host's: 500.
+    defp refused_status({:budget, _fault, _id}), do: 500
+    defp refused_status(_reason), do: 400
+
+    defp refusal({:nesting, _depth, max}),
+      do: error(nil, -32_600, "Request body nests deeper than #{max} levels")
+
+    defp refusal({:duplicate_key, key}),
+      do: error(nil, -32_600, "Request body repeats a key: duplicate key #{inspect(key)}")
+
+    # Valid JSON, refused by a bound: -32600 naming it, as the two above, not a parse error.
+    defp refusal({:number_too_long, max}),
+      do: error(nil, -32_600, "Request body carries a number longer than #{max} characters")
+
+    # The request's id when the body names one, once, as a string or an integer: the survey
+    # that asked for the count read it, so the client can match the refusal.
+    defp refusal({:value_count, values, max, id}),
+      do: error(id, -32_600, "Request body carries #{values} values, past the #{max} it may")
+
+    defp refusal({:budget, {__MODULE__, :host_fault, kind, reason, stacktrace}, id}) do
+      Logger.error(BeamMCP.Fault.line(kind, reason, stacktrace))
+      error(id, -32_603, "Internal error")
+    end
+
+    defp refusal(_not_json), do: error(nil, -32_700, "Parse error: body is not valid JSON")
 
     # -- header validation ------------------------------------------------------------------
     #
