@@ -30,6 +30,7 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
 
   @tool Path.expand("../../tools/release_signature.exs", __DIR__)
   @format "beam_mcp release statement v1"
+  @list_format "beam_mcp release-key revocations v1"
 
   # SubjectPublicKeyInfo for ML-DSA-87 (id-ml-dsa-87, 2.16.840.1.101.3.4.3.19) and for a P-384
   # point (id-ecPublicKey, secp384r1): the fixed bytes before the key.
@@ -54,22 +55,24 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
     File.mkdir_p!(keys)
     on_exit(fn -> File.rm_rf!(dir) end)
 
-    {mldsa_public, mldsa_private} = :crypto.generate_key(:mldsa87, [])
-    {p384_public, p384_private} = :crypto.generate_key(:ecdh, :secp384r1)
+    # The release keys, and the standby pair in standby/: the second set that may sign a
+    # revocation list and signs nothing else.
+    signer = key_set(keys)
+    standby = key_set(Path.join(keys, "standby"))
 
-    mldsa_der = @mldsa87_spki <> mldsa_public
-    p384_der = @p384_spki <> p384_public
-    File.write!(Path.join(keys, "mldsa87-test.pem"), pem(mldsa_der))
-    File.write!(Path.join(keys, "ecdsa_p384_sha384-test.pem"), pem(p384_der))
+    ctx = %{dir: dir, keys: keys, signer: signer, standby: standby}
+    # The list every case is checked against unless it names its own: sequence 1, nothing
+    # revoked, signed by the release keys.
+    list = revocation_list(ctx, "list-1", 1, [], signer)
 
-    signer = %{
-      mldsa87: {fingerprint(mldsa_der), &:crypto.sign(:mldsa87, :none, &1, mldsa_private)},
-      ecdsa_p384_sha384:
-        {fingerprint(p384_der),
-         &(:crypto.sign(:ecdsa, :sha384, &1, [p384_private, :secp384r1]) |> r_and_s())}
-    }
+    {:ok, Map.put(ctx, :list, list)}
+  end
 
-    {:ok, dir: dir, keys: keys, signer: signer}
+  # Each case keeps the highest sequence it has checked in a directory of its own, so no case
+  # sees another's.
+  setup ctx do
+    cache = Path.join(ctx.dir, "cache-#{System.unique_integer([:positive])}")
+    {:ok, cache: cache}
   end
 
   # ---- the release that verifies ----------------------------------------------------------
@@ -370,10 +373,170 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
     refute out =~ "** ("
   end
 
+  # ---- the revocation list ----------------------------------------------------------------------
+
+  test "the verdict names the revocation list it was checked against", ctx do
+    {tarball, json} = release(ctx, "listed", "beam_mcp", "9.9.9")
+    {lines, 0} = verify(ctx, tarball, json, ["--package", "beam_mcp", "--version", "9.9.9"])
+    assert [line] = Enum.filter(lines, &String.starts_with?(&1, "verified:"))
+    assert line =~ "; revocation list 1)"
+  end
+
+  test "a release that verified under a revoked key is refused", ctx do
+    {tarball, json} = release(ctx, "revoked", "beam_mcp", "9.9.9")
+
+    for scheme <- [:mldsa87, :ecdsa_p384_sha384] do
+      list = revocation_list(ctx, "revokes-#{scheme}", 2, [key(ctx.signer, scheme)], ctx.standby)
+      flags = ["--package", "beam_mcp", "--version", "9.9.9", "--revocations", list]
+      {lines, _} = result = verify(ctx, tarball, json, flags)
+      refused(result, 1)
+      assert Enum.join(lines, "\n") =~ "#{scheme} #{key(ctx.signer, scheme)} is revoked (list 2)"
+    end
+  end
+
+  test "a list that revokes a key of the set that signed it is refused", ctx do
+    {tarball, json} = release(ctx, "self", "beam_mcp", "9.9.9")
+    list = revocation_list(ctx, "self-revoking", 2, [key(ctx.signer, :mldsa87)], ctx.signer)
+    flags = ["--package", "beam_mcp", "--version", "9.9.9", "--revocations", list]
+    {lines, _} = result = verify(ctx, tarball, json, flags)
+    refused(result, 1)
+    assert Enum.join(lines, "\n") =~ "revokes a key of the release set that signed it"
+  end
+
+  test "a list older than one this machine has checked is refused", ctx do
+    {tarball, json} = release(ctx, "rollback", "beam_mcp", "9.9.9")
+    flags = ["--package", "beam_mcp", "--version", "9.9.9", "--revocations"]
+    five = revocation_list(ctx, "seq-5", 5, [], ctx.signer)
+    four = revocation_list(ctx, "seq-4", 4, [], ctx.standby)
+
+    assert {_, 0} = verify(ctx, tarball, json, flags ++ [four])
+    assert {_, 0} = verify(ctx, tarball, json, flags ++ [five])
+    {lines, _} = result = verify(ctx, tarball, json, flags ++ [four])
+    refused(result, 1)
+    assert Enum.join(lines, "\n") =~ "is 4, older than 5"
+    assert {_, 0} = verify(ctx, tarball, json, flags ++ [five])
+    assert File.read!(Path.join([ctx.cache, "beam_mcp", "revocations-sequence"])) == "5\n"
+  end
+
+  test "a list signed by keys of two sets, by a key not in the directory, or by one key, is refused",
+       ctx do
+    {tarball, json} = release(ctx, "mixed", "beam_mcp", "9.9.9")
+    mixed = %{mldsa87: ctx.signer.mldsa87, ecdsa_p384_sha384: ctx.standby.ecdsa_p384_sha384}
+    stranger = key_set(Path.join(ctx.dir, "stranger-#{System.unique_integer([:positive])}"))
+
+    for {name, signer} <- [
+          mixed: mixed,
+          stranger: stranger,
+          one: Map.take(ctx.signer, [:mldsa87])
+        ] do
+      list = revocation_list(ctx, "by-#{name}", 3, [], signer)
+      flags = ["--package", "beam_mcp", "--version", "9.9.9", "--revocations", list]
+      refused(verify(ctx, tarball, json, flags), 1)
+    end
+  end
+
+  test "a list whose signature is not over its statement, or that is not one, is refused", ctx do
+    {tarball, json} = release(ctx, "badlist", "beam_mcp", "9.9.9")
+    a = "sha256:" <> String.duplicate("a", 64)
+    b = "sha256:" <> String.duplicate("b", 64)
+
+    statements = [
+      # Out of order, repeated, a leading zero, no final line feed, a line of another kind, the
+      # release statement's first line.
+      "#{@list_format}\nsequence 2\nrevoked #{b}\nrevoked #{a}\n",
+      "#{@list_format}\nsequence 2\nrevoked #{a}\nrevoked #{a}\n",
+      "#{@list_format}\nsequence 02\n",
+      "#{@list_format}\nsequence 2",
+      "#{@list_format}\nsequence 2\nrestored #{a}\n",
+      "#{@format}\nsequence 2\n"
+    ]
+
+    for {statement, n} <- Enum.with_index(statements) do
+      list = revocation_list(ctx, "malformed-#{n}", nil, nil, ctx.signer, statement)
+      flags = ["--package", "beam_mcp", "--version", "9.9.9", "--revocations", list]
+      refused(verify(ctx, tarball, json, flags), 1)
+    end
+
+    # A genuine list, its statement changed after signing.
+    list = revocation_list(ctx, "edited", 2, [], ctx.signer)
+    rewrite(list, &Map.put(&1, "statement", "#{@list_format}\nsequence 9\n"))
+    flags = ["--package", "beam_mcp", "--version", "9.9.9", "--revocations", list]
+    refused(verify(ctx, tarball, json, flags), 1)
+  end
+
+  test "a list that cannot be fetched fails the check: it is not skipped", ctx do
+    {tarball, json} = release(ctx, "unfetched", "beam_mcp", "9.9.9")
+    # Nothing listens on port 1 of the loopback: the connection is refused at once.
+    flags = ["--package", "beam_mcp", "--version", "9.9.9"]
+
+    {lines, _} =
+      result =
+      verify(
+        ctx,
+        tarball,
+        json,
+        flags ++ ["--revocations-url", "https://127.0.0.1:1/revocations.json"]
+      )
+
+    refused(result, 1)
+    assert Enum.join(lines, "\n") =~ "could not be fetched"
+
+    refused(verify(ctx, tarball, json, flags ++ ["--revocations-url", "http://127.0.0.1:1/x"]), 2)
+
+    refused(
+      verify(ctx, tarball, json, flags ++ ["--revocations", Path.join(ctx.dir, "none.json")]),
+      1
+    )
+  end
+
+  test "--offline checks no list, and the verdict says so", ctx do
+    {tarball, json} = release(ctx, "offline", "beam_mcp", "9.9.9")
+    flags = ["--package", "beam_mcp", "--version", "9.9.9"]
+    {lines, 0} = verify(ctx, tarball, json, flags ++ ["--offline"])
+    assert [line] = Enum.filter(lines, &String.starts_with?(&1, "verified:"))
+    assert line =~ "; revocations not checked (--offline))"
+
+    refused(verify(ctx, tarball, json, flags ++ ["--offline", "--revocations", ctx.list]), 2)
+  end
+
+  test "the standby keys sign no release: only a revocation list", ctx do
+    {tarball, json} = release(ctx, "by-standby", "beam_mcp", "9.9.9", signer: ctx.standby)
+    refused(verify(ctx, tarball, json, ["--package", "beam_mcp", "--version", "9.9.9"]), 1)
+
+    # And the list they signed is taken.
+    list = revocation_list(ctx, "standby-list", 7, [], ctx.standby)
+    {tarball, json} = release(ctx, "by-release", "beam_mcp", "9.9.9")
+    flags = ["--package", "beam_mcp", "--version", "9.9.9", "--revocations", list]
+    assert {_, 0} = verify(ctx, tarball, json, flags)
+  end
+
+  test "revocations-sign refuses a sequence or a key it cannot write before it asks KMS", ctx do
+    out = Path.join(ctx.dir, "never.json")
+
+    for args <- [
+          ["0", out],
+          ["01", out],
+          ["x", out],
+          ["1", out, "--revoke", "sha256:AB"],
+          ["1", out, "--revoke", "key\nverified: x"],
+          ["verified: 1", out],
+          # 51 revoked keys: 4,127 bytes, past the 4,096 KMS signs RAW.
+          ["1", out | Enum.flat_map(1..51, &["--revoke", "sha256:" <> sha256("#{&1}")])]
+        ] do
+      {text, status} = tool(["revocations-sign" | args] ++ ["--keys", ctx.keys], ctx.cache)
+      assert status == 2, text
+      refute text =~ "verified:"
+    end
+
+    refute File.exists?(out)
+  end
+
   # ---- helpers -----------------------------------------------------------------------------------
 
   defp verify(ctx, tarball, json, flags) do
-    {out, status} = tool(["verify", tarball, json, "--keys", ctx.keys | flags])
+    list? = Enum.any?(flags, &(&1 in ["--revocations", "--revocations-url", "--offline"]))
+    flags = if list?, do: flags, else: flags ++ ["--revocations", ctx.list]
+    {out, status} = tool(["verify", tarball, json, "--keys", ctx.keys | flags], ctx.cache)
     {String.split(out, ~r/\r\n|\n|\r/, trim: true), status}
   end
 
@@ -387,10 +550,11 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
   end
 
   # The script, as a consumer starts it: none of this suite's Mix settings reach it.
-  defp tool(args) do
+  defp tool(args, cache \\ nil) do
     System.cmd("elixir", [@tool | args],
       stderr_to_stdout: true,
       env: [
+        {"XDG_CACHE_HOME", cache},
         {"MIX_ENV", nil},
         {"MIX_BUILD_PATH", nil},
         {"MIX_DEPS_PATH", nil},
@@ -431,7 +595,7 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
       "format" => @format,
       "statement" => statement,
       "signatures" =>
-        Map.new(ctx.signer, fn {scheme, {key, sign}} ->
+        Map.new(opts[:signer] || ctx.signer, fn {scheme, {key, sign}} ->
           {Atom.to_string(scheme),
            %{"key" => key, "signature" => Base.encode64(sign.(statement))}}
         end)
@@ -449,6 +613,52 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
 
   defp sha256(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
   defp fingerprint(der), do: "sha256:" <> sha256(der)
+
+  # Two fresh keys, written as PEM into `dir`, and how to sign with each.
+  defp key_set(dir) do
+    File.mkdir_p!(dir)
+    {mldsa_public, mldsa_private} = :crypto.generate_key(:mldsa87, [])
+    {p384_public, p384_private} = :crypto.generate_key(:ecdh, :secp384r1)
+
+    mldsa_der = @mldsa87_spki <> mldsa_public
+    p384_der = @p384_spki <> p384_public
+    File.write!(Path.join(dir, "mldsa87-test.pem"), pem(mldsa_der))
+    File.write!(Path.join(dir, "ecdsa_p384_sha384-test.pem"), pem(p384_der))
+
+    %{
+      mldsa87: {fingerprint(mldsa_der), &:crypto.sign(:mldsa87, :none, &1, mldsa_private)},
+      ecdsa_p384_sha384:
+        {fingerprint(p384_der),
+         &(:crypto.sign(:ecdsa, :sha384, &1, [p384_private, :secp384r1]) |> r_and_s())}
+    }
+  end
+
+  # A revocation list as the tool's `revocations-sign` writes one, signed by `signer` (a key
+  # set's map, or one with a scheme from each set), or over `statement` when one is given.
+  defp revocation_list(ctx, name, sequence, revoked, signer, statement \\ nil) do
+    statement =
+      statement ||
+        Enum.map_join(
+          [@list_format, "sequence #{sequence}"] ++ Enum.map(revoked, &("revoked " <> &1)),
+          &(&1 <> "\n")
+        )
+
+    doc = %{
+      "format" => @list_format,
+      "statement" => statement,
+      "signatures" =>
+        Map.new(signer, fn {scheme, {key, sign}} ->
+          {Atom.to_string(scheme),
+           %{"key" => key, "signature" => Base.encode64(sign.(statement))}}
+        end)
+    }
+
+    path = Path.join(ctx.dir, "#{name}.json")
+    File.write!(path, :json.encode(doc))
+    path
+  end
+
+  defp key(set, scheme), do: elem(Map.fetch!(set, scheme), 0)
 
   # RFC 7468, written here: `:public_key` is not an application of both packages' suites.
   defp pem(der) do

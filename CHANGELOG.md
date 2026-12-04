@@ -11,6 +11,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`tools/release_signature.exs verify` checks a revocation list.** Each run fetches the
+  signed list of revoked release keys from this repository's `release-key-revocations` branch
+  and refuses a release that verified under a revoked key. A list that cannot be fetched or
+  does not verify fails the check; a list older than one the machine has already checked is
+  refused. `--revocations FILE` checks a list fetched another way, and `--offline` skips the
+  list and says so on the verdict line. The list is signed by both keys of one set: the
+  release keys, or a standby pair now published in `release-keys/standby/`, which signs
+  nothing else. `docs/provenance.md` gives the format and both pairs' fingerprints. How to
+  tell whether you are affected: you run `verify` with no network, and it now fails; pass
+  `--offline`, or fetch the list yourself and pass `--revocations`. Nothing in the package
+  changes.
+
 ### Changed
 
 - **Release tags from `v1.1.0` are signed with an ECDSA P-384 key** (was Ed25519). Either
