@@ -68,6 +68,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **`tools/advisory_watch.exs` prints an entry it sets aside, rather than dropping it.** An
+  advisory entry typed for another Hex package, one the registry had before the advisory was
+  published, was dropped as being about that package, with no line. Anyone could have
+  registered that name earlier, and a part of this package's own code can carry another
+  package's name (`http2` in Bandit's repository), so only a person can tell which it is. Such
+  an entry whose range covers the locked version, or cannot be read, is now printed on a
+  `set aside:` line naming the advisory, the entry and its range. It does not change the exit
+  code. How to tell whether you are affected: you read the weekly advisory-watch run only by
+  its result; a `set aside:` line is in its log even when it passes.
+
 - **Release tags from `v1.1.0` are signed with an ECDSA P-384 key** (was Ed25519). Either
   of two P-384 keys, both published on the maintainer's GitHub account, signs a tag from
   `v1.1.0`; tags `v0.1.0` to `v1.0.2` stay signed with the Ed25519 key.
