@@ -39,6 +39,14 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
                0x05, 0x2B, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00>>
 
   setup_all do
+    # The tool installs its pinned signer through `Mix.install/2` before it reads its
+    # arguments, and an install that is not cached prints its resolve and compile lines on the
+    # stream the cases read. One run here pays for it, so no case's output depends on whether
+    # the seed ran it first (a case that counts lines failed so, on a fresh runner). Exit 2 is
+    # the usage refusal: the install went through and the script ran.
+    {out, status} = tool([])
+    if status != 2, do: flunk("the tool's first run (the install) exited #{status}:\n#{out}")
+
     dir =
       Path.join(
         System.tmp_dir!(),
