@@ -115,13 +115,16 @@ the record; the fixed version is in its CHANGELOG entry.
 | [GHSA-mrg2-4747-fmpw](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-mrg2-4747-fmpw) | Medium | [CVE-2026-88257](https://www.cve.org/CVERecord?id=CVE-2026-88257) | `0.10.1` | the advertised input schema was enforced at the top level only |
 | [GHSA-x58h-5gfm-x4p8](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-x58h-5gfm-x4p8) | Medium | not requested: it needs a host defect to trigger | `0.10.1` | a malformed catalog answer was reported to the client with the host's terms |
 | [GHSA-wv7p-j6qh-3hj4](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-wv7p-j6qh-3hj4) | Low | [CVE-2026-104634](https://www.cve.org/CVERecord?id=CVE-2026-104634) | `0.10.1` | tool arguments of JSON `true`, `false` and `null` reached dispatch as strings |
+| [GHSA-8w6x-6m4v-6mpv](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-8w6x-6m4v-6mpv) | High | [CVE-2026-118892](https://www.cve.org/CVERecord?id=CVE-2026-118892) | `1.0.1` | over HTTP/2, a request body sent as many small DATA frames held far more memory than the 1 MiB body cap |
+| [GHSA-vxq8-2jq2-2rg3](https://github.com/ScriptKittyOS/beam_mcp/security/advisories/GHSA-vxq8-2jq2-2rg3) | Medium | [CVE-2026-129345](https://www.cve.org/CVERecord?id=CVE-2026-129345) | `1.0.2` | the refusal for unknown argument properties could be thousands of times larger than the request; 1.0.1's bound did not hold for a key of one letter and many combining marks |
 
 CVEs were first requested from GitHub, which cannot assign them for a hex.pm package, and then
-from the EEF CNA, for three of these and `beam_mcp_signer`'s
+from the EEF CNA, for three of the `0.10.1` advisories and `beam_mcp_signer`'s
 [GHSA-mqx9-mg7p-vxf3](https://github.com/ScriptKittyOS/beam_mcp_signer/security/advisories/GHSA-mqx9-mg7p-vxf3).
 On 2026-10-08 the CNA assigned two and scored them with CVSS (their severities above are its), and
 found the other two do not qualify, since neither crosses a security boundary. Its decision is
-final for a CVE; the advisories stand as published.
+final for a CVE; the advisories stand as published. The two later advisories were sent to the CNA before
+publication, as described above, and published with the IDs it assigned.
 
 ## Supported versions
 
