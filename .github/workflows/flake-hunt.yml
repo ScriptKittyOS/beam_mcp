@@ -41,7 +41,7 @@ jobs:
       matrix:
         include:
           # The gate's four pairs, `pq` included (gate.yml says what it requires of each leg).
-          - { leg: floor,  otp: "27", elixir: "1.17", os: ubuntu-24.04, version-type: loose, pq: "" }
+          - { leg: floor,  otp: "28.5.0.9", elixir: "1.18.4", os: ubuntu-24.04, version-type: strict, pq: "" }
           - { leg: pinned, otp: "28", elixir: "1.18", os: ubuntu-24.04, version-type: loose, pq: "" }
           - { leg: head,   otp: "29", elixir: "1.20", os: ubuntu-24.04, version-type: loose, pq: "" }
           - { leg: box,    otp: "28.5.0.9", elixir: "1.20.4", os: ubuntu-26.04-arm, version-type: strict, pq: "all" }

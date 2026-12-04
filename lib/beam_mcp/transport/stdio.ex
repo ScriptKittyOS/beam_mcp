@@ -63,9 +63,7 @@ defmodule BeamMCP.Transport.Stdio do
   length that is not plain decimal digits with at most spaces or tabs around them (a sign, a
   leading zero, any other character, more than 18 digits), a second `Content-Length`, a header line that is not a name, a colon and a
   value, a line in the block that ends at a line feed alone or holds another carriage return,
-  and a block or a body the input ends inside. On OTP 27 a frame holding a character from
-  U+0080 to U+00FF ends it too: that release hands the reader characters, and for those it
-  cannot tell one byte from two. A frame the reader can place and will not serve (a length
+  and a block or a body the input ends inside. A frame the reader can place and will not serve (a length
   over the bound, a header line over the bound, a body that is not JSON) is answered, skipped
   to its last byte, and the loop goes on.
 
@@ -77,18 +75,10 @@ defmodule BeamMCP.Transport.Stdio do
   One that reads lines only does not see a request that arrives in a `Content-Length` frame,
   and one that reads frames only takes a line for a header.
 
-  On OTP 27, in line mode, the bytes are not all this reader sees. That release's device
-  hands over characters, and when a line holds a byte that is not UTF-8 it hands over each
-  byte as the Latin-1 character of the same number: the bytes `63 61 66 e9` arrive as `café`
-  and are served as that (measured on erts 15.2.7.15). A valid line with `é` in it arrives
-  the same way, so the reader cannot refuse the one without refusing the other. And from
-  that byte on the device reads the rest of the input as Latin-1: a valid `é` on a later
-  line arrives as the two characters `Ã©` and is served as those (measured: of three lines
-  the second held the byte `e9`, and the third, valid, was answered with `cafÃ©` for
-  `café`). On that release a filter in front must refuse a line that is not UTF-8, which
-  also keeps the device from changing, or compare names after reading them as this reader
-  does. OTP 28 and later hand over bytes, and a line that is not
-  UTF-8 is refused there.
+  A line that is not UTF-8 is refused. Through 1.0.2, on OTP 27 in line mode, it was not:
+  that release's device hands over each byte that is not UTF-8 as the Latin-1 character of
+  the same number, and reads the rest of the input as Latin-1 from there. From 1.1.0 the
+  floor is OTP 28, whose device hands over bytes.
 
   Whoever can write to this transport already has the host's privileges, which is why the
   package does not authenticate here and `BeamMCP.Transport.HTTP` requires an `:authorize`
@@ -153,100 +143,34 @@ defmodule BeamMCP.Transport.Stdio do
   # refuses a character above U+00FF with `{:error, {:no_translation, :unicode, :latin1}}` and
   # drops the buffered rest, and `IO.binwrite/2` encodes every non-ASCII byte twice: "é" left
   # as c3 83 c2 a9. Tests had driven a latin1 StringIO, so they never saw it; a real pipe did
-  # (a review lane, measured). Two modes, by OTP release, both driven over a real pipe in CI:
-  #
-  #   * OTP 28 and later: the device in latin1 mode, where binread/binwrite move bytes
-  #     unchanged, a byte that is not UTF-8 included (measured on 28.5);
-  #   * OTP 27: the device decodes UTF-8 into characters whatever its mode says, so latin1 mode
-  #     does not help there (CI's floor leg, measured). It is put in unicode mode and read as
-  #     characters, whose UTF-8 is exactly the bytes sent. The one difference: a byte that is
-  #     not UTF-8 reaches the decoder as its latin1 reading instead of being refused, and so
-  #     does every byte after it, to the end of the input (measured over a pipe).
+  # (a review lane, measured). So the device is put in latin1 mode, where binread/binwrite
+  # move bytes unchanged, a byte that is not UTF-8 included (measured on 28.5, and driven over
+  # a real pipe in CI). Through 1.0.2 OTP 27 had a second mode: that release's device decodes
+  # UTF-8 into characters whatever its mode says, so it was read as characters, and a byte that
+  # was not UTF-8 reached the decoder as its latin1 reading (G-201). From 1.1.0 the floor is
+  # OTP 28 and there is one mode.
   #
   # A device that refuses the mode is refused before the first read, not served wrongly.
-  @mode_key {__MODULE__, :mode}
-
   defp byte_exact! do
-    {mode, encoding} =
-      if otp_release() >= 28, do: {:bytes, :latin1}, else: {:chars, :unicode}
-
-    case :io.setopts(:standard_io, encoding: encoding) do
+    case :io.setopts(:standard_io, encoding: :latin1) do
       :ok ->
-        _ = :io.setopts(:standard_error, encoding: encoding)
-        Process.put(@mode_key, mode)
+        _ = :io.setopts(:standard_error, encoding: :latin1)
         :ok
 
       {:error, reason} ->
         raise ArgumentError,
-              "BeamMCP.Transport.Stdio could not put standard I/O in #{encoding} mode, " <>
+              "BeamMCP.Transport.Stdio could not put standard I/O in latin1 mode, " <>
                 "which it needs to move the wire's bytes unchanged: #{inspect(reason)}"
     end
   end
 
-  defp otp_release, do: :erlang.system_info(:otp_release) |> List.to_integer()
-
-  defp mode, do: Process.get(@mode_key, :bytes)
-
-  # One unit: a byte, or (on OTP 27) a character of one to four bytes. The line reader counts
-  # bytes, so its bound means the same in both modes.
-  defp read_unit do
-    case mode() do
-      :bytes -> IO.binread(:stdio, 1)
-      :chars -> IO.read(:stdio, 1)
-    end
-  end
+  # One byte. The line reader counts bytes.
+  defp read_unit, do: IO.binread(:stdio, 1)
 
   # Up to `n` bytes, fewer only at the end of input; `:eof` when there are none.
-  defp read_upto(n) do
-    case mode() do
-      :bytes -> IO.binread(:stdio, n)
-      :chars -> read_chars_upto(n, [])
-    end
-  end
+  defp read_upto(n), do: IO.binread(:stdio, n)
 
-  # A character is one to four bytes, so asking for a quarter of the bytes still wanted, and
-  # never fewer than one character, never reads past `n`: what is read belongs to this frame
-  # and not to the next.
-  #
-  # Two things make the count of bytes uncertain, and each is `{:error, :uncounted}`, which
-  # ends the reading (until 1.0.2 the first was an error the loop went on from, mid-frame, and
-  # the second was not looked for). A character that straddles `n`: the stated length ends
-  # inside it. And a character from U+0080 to U+00FF: when the input holds a byte that is not
-  # UTF-8, this release hands over each byte as the Latin-1 character of the same number
-  # (measured on 27.3.4.20: ff c3 a9 arrive as three characters), so such a character was one
-  # byte on the pipe or two, and nothing here can tell which. In UTF-8 those characters are
-  # the ones that begin with the byte c2 or c3.
-  defp read_chars_upto(0, acc), do: IO.iodata_to_binary(acc)
-
-  defp read_chars_upto(n, acc) do
-    case IO.read(:stdio, max(div(n, 4), 1)) do
-      :eof when acc == [] ->
-        :eof
-
-      :eof ->
-        IO.iodata_to_binary(acc)
-
-      {:error, _} = error ->
-        error
-
-      data when byte_size(data) > n ->
-        {:error, :uncounted}
-
-      data ->
-        if counted?(data),
-          do: read_chars_upto(n - byte_size(data), [acc, data]),
-          else: {:error, :uncounted}
-    end
-  end
-
-  defp counted?(data), do: not String.contains?(data, [<<0xC2>>, <<0xC3>>])
-
-  defp write(device, iodata) do
-    case mode() do
-      :bytes -> IO.binwrite(device, iodata)
-      :chars -> IO.write(device, iodata)
-    end
-  end
+  defp write(device, iodata), do: IO.binwrite(device, iodata)
 
   defp validate_server!(server) do
     compiled? =
@@ -315,11 +239,7 @@ defmodule BeamMCP.Transport.Stdio do
 
   # A read that fails ends it as the end of input does: the device has no more to give.
   defp drop_rest do
-    read =
-      case mode() do
-        :bytes -> IO.binread(:stdio, @drop_chunk)
-        :chars -> IO.read(:stdio, @drop_chunk)
-      end
+    read = IO.binread(:stdio, @drop_chunk)
 
     if is_binary(read), do: drop_rest(), else: :ok
   end
@@ -414,9 +334,6 @@ defmodule BeamMCP.Transport.Stdio do
 
   defp refusal(:carriage_return),
     do: error(nil, -32_600, "Request line holds a carriage return that does not end it")
-
-  defp refusal(:uncounted_frame),
-    do: error(nil, -32_600, "Request frame could not be counted in bytes on this runtime")
 
   defp refusal(:read_failed),
     do: error(nil, -32_603, "Standard input could not be read")
@@ -697,7 +614,7 @@ defmodule BeamMCP.Transport.Stdio do
   defp read_legacy_body(length) do
     case read_upto(length) do
       :eof -> {:halt, :truncated_frame}
-      {:error, _reason} -> {:halt, :uncounted_frame}
+      {:error, _reason} -> {:halt, :read_failed}
       body when byte_size(body) < length -> {:halt, :truncated_frame}
       body -> decode(body)
     end
@@ -707,7 +624,7 @@ defmodule BeamMCP.Transport.Stdio do
   defp drain_frame(length, reason) do
     case drain_bytes(length) do
       :ok -> {:error, reason}
-      :uncounted -> {:halt, :uncounted_frame}
+      :read_failed -> {:halt, :read_failed}
     end
   end
 
@@ -718,7 +635,7 @@ defmodule BeamMCP.Transport.Stdio do
   defp drain_bytes(remaining) do
     case read_upto(min(remaining, @drain_chunk)) do
       :eof -> :ok
-      {:error, _reason} -> :uncounted
+      {:error, _reason} -> :read_failed
       chunk -> drain_bytes(remaining - byte_size(chunk))
     end
   end

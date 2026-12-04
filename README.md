@@ -194,21 +194,24 @@ to `beam_mcp`, and a host that wants its own name in `initialize` says so.
 
 ### The OTP floor
 
-This package requires **Erlang/OTP 27 or newer** and **Elixir 1.17 or newer** (1.17 is the
-oldest Elixir that supports OTP 27, so the two minimums are one coherent pair), the OTP half
+This package requires **Erlang/OTP 28 or newer** and **Elixir 1.18.4 or newer** (1.18.4 is the
+oldest Elixir with a build for OTP 28, so the two minimums are one coherent pair), the OTP half
 enforced at compile time:
 `mix.exs` reads `:erlang.system_info(:otp_release)` at `project/0` and a below-floor build fails
 with a message that names the floor and why, rather than compiling and failing later in a way
-that looks like a defect here. The reason, so the floor is not raised by the next person who
-finds it inconvenient: OTP **27.0** added the `trace` module (isolated trace sessions,
-`:trace.session_create/3`), and the connectome tracer runs inside one of its own, so that a
-process a host already traces is traced too and a host's own patterns and flags are never
-touched (`docs/connectome-observed.md`); so 27 is the hard requirement. It is also the oldest
-release this project *supports*: the lowest leg the CI matrix runs the suite
-on, so that support is a measurement and not a hope. The suite runs on OTP 27, 28 and 29 in CI
-(the floor, the pinned line and the newest pair the compatibility table lists; `mix format` is
-measured on the pinned line only, the formatter being one program) and on 28 on the
-maintainers' machines; releases older than 27 are neither tested nor supported.
+that looks like a defect here. The reason, so the floor is not lowered by the next person who
+finds it inconvenient: on OTP 27, standard input read in line mode is not byte-exact, so the
+stdio transport cannot refuse a line that is not UTF-8, and the regular-expression library
+(PCRE 8) can stop counting a match's work, so a schema's `pattern` check cannot be stopped.
+OTP 28 (PCRE2) has neither fault. The connectome tracer's need is older and lower: the
+trace sessions OTP 27.0 added (`:trace.session_create/3`, `docs/connectome-observed.md`). OTP 28 is
+the oldest release this project *supports*: the lowest leg the CI matrix runs the suite on, so
+that support is a measurement and not a hope. The suite runs on OTP 28 and 29 in CI (the floor
+pair exactly, the pinned line and the newest pair the compatibility table lists; `mix format`
+is measured on the pinned line only, the formatter being one program) and on 28 on the
+maintainers' machines; releases older than 28 are neither tested nor supported. A host on
+OTP 27 can stay on `~> 1.0.2`, whose page says what OTP 27 does not hold; it receives no
+further fixes (`SECURITY.md`).
 
 ## One schema, one source
 

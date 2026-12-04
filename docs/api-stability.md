@@ -160,6 +160,18 @@ written against the earlier behaviour keeps compiling without a warning. `BeamMC
 one exception by design: its single callback is a boundary (will-not-implement entry 3), held
 exactly by `test/beam_mcp/boundary/no_signature_test.exs`, and it does not grow.
 
+## Support floors
+
+The oldest Erlang/OTP and Elixir this package runs on, and the lowest version of an optional
+dependency it accepts, are support floors, not API: no line of `docs/public-api.txt` moves when
+one does. A floor moves at a minor, never at a patch, with a row in `UPGRADING.md` that names
+who is affected and a line in the CHANGELOG that says why, and `mix.exs` refuses a build below
+it by name. `0.11.0` raised the optional `Bandit` requirement for published advisories, and
+`1.1.0` raised the OTP floor from 27 to 28 and the Elixir floor from 1.17 to 1.18.4, because
+two things the package promises do not hold on OTP 27 (README, "The OTP floor"). A host on the
+old floor can stay on the last minor that supported it; by `SECURITY.md`'s rule (fixes land
+on the latest minor only) that minor receives no further fixes once the next one ships.
+
 ## Deprecation: three steps, three minors
 
 A public entry that is going to leave goes in three steps, each on the record:

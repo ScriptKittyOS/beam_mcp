@@ -456,7 +456,8 @@ defmodule BeamMCP.Catalog do
 
   # No byte is waited for (nil) reads as no match. Told apart by the clause, not by `&&`:
   # Elixir 1.17 compiles `pattern && ...` to a guard comparing the compiled pattern, which
-  # is opaque, with `false`, and Dialyzer refuses that (the OTP 27 floor leg).
+  # is opaque, with `false`, and Dialyzer refused that (the OTP 27 / Elixir 1.17 floor leg
+  # through 1.0.2; kept, since the clauses say the same on every compiler).
   defp next_waited(_rest, nil), do: :nomatch
   defp next_waited(rest, pattern), do: :binary.match(rest, pattern)
 

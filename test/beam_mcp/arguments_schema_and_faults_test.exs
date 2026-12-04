@@ -511,14 +511,10 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "٣"}, only.("^\\d$"))
       assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "\u00a0"}, only.("^\\s$"))
 
-      # \w is ASCII from OTP 28 (PCRE2). OTP 27's :re is PCRE with Latin-1 tables and offers no
-      # ASCII ones, so there \w also takes U+00AA to U+00FF, as the moduledoc states; nothing
-      # outside Latin-1 on either (measured on 27, 28 and 29).
+      # \w is ASCII (PCRE2, from OTP 28; OTP 27's PCRE 8 also took U+00AA to U+00FF, and the
+      # floor is 28 from 1.1.0).
       assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "Ā"}, only.("^\\w$"))
-
-      if String.to_integer(System.otp_release()) >= 28,
-        do: assert({:error, _} = BeamMCP.Schema.validate(%{"a" => "é"}, only.("^\\w$"))),
-        else: assert(:ok = BeamMCP.Schema.validate(%{"a" => "é"}, only.("^\\w$")))
+      assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "é"}, only.("^\\w$"))
 
       assert :ok = BeamMCP.Schema.validate(%{"a" => "abc"}, only.("^[a-z]+$"))
       assert :ok = BeamMCP.Schema.validate(%{"a" => "é"}, only.("^.$"))
@@ -787,8 +783,8 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       end
     end
 
-    # On OTP 27 a pattern is run as one try from the start of the string (the moduledoc says
-    # why). The answer has to be the plain match's, whatever the pattern: where it matches,
+    # A short string is run as one try from the start of the string, and through 1.0.2 on
+    # OTP 27 a long one was too. The answer has to be the plain match's, whatever the pattern: where it matches,
     # what it looks behind at, which line its `^` is on. The last four are run plain there:
     # with the prefix, `(*PRUNE)` would end the one try where it ends one of many, and a
     # recursion into the whole pattern would take the prefix with it and skip `zz`.
@@ -1098,15 +1094,14 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       end
     end
 
-    # ONE PLACE WHERE THAT READING ERRS, held here so that a change in it is seen. The
-    # changed copy is longer than the pattern, and PCRE 8 (OTP 27) holds the alternatives of
-    # a group inside a lookbehind to one length: the pattern compiles, its changed copy does
-    # not, and characters are taken for a token and run plain (two processes), where the
-    # same pattern with one letter changed, which holds no mark, is one try. PCRE2 reads
-    # both as characters. The first spelling holds `\g`, so the 16,384-byte rule refuses a
-    # longer string on every library; the second holds none of that rule's characters and
-    # is served at any length, which on OTP 27 is the plain run with no bound on its time.
-    test "a mark in a lookbehind whose alternatives must be of one length is read as a token on PCRE 8 alone" do
+    # THE ONE PLACE WHERE THAT READING ERRED, held here so that a change in it is seen. The
+    # changed copy is longer than the pattern, and OTP 27's PCRE 8 held the alternatives of a
+    # group inside a lookbehind to one length: characters were taken for a token there. PCRE2
+    # (OTP 28 on, the floor from 1.1.0) reads both as characters, one try like the pattern
+    # beside each that differs by one letter. The first spelling holds `\g`, so the
+    # 16,384-byte rule refuses a longer string; the second holds none of that rule's
+    # characters and is served at any length.
+    test "a mark in a lookbehind whose alternatives must be of one length is read as characters" do
       schema = fn pattern ->
         %{
           "type" => "object",
@@ -1118,11 +1113,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
         started(fn -> BeamMCP.Schema.validate(%{"s" => string}, schema.(pattern)) end)
       end
 
-      marked =
-        case :re.version() do
-          "8." <> _ -> 2
-          _pcre2 -> 1
-        end
+      marked = 1
 
       long = String.duplicate("y", 20_000)
 
@@ -1196,14 +1187,9 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
     @tag timeout: 120_000
     test "a pattern whose work is not counted is stopped by the clock" do
       # Work the allowance does not see, in strings short enough to be stopped: a cluster
-      # read again from every mark on PCRE2, a capture compared again on PCRE 8. One such
-      # string takes about a second; sixty in one call share the call's clock, where
-      # without it they took a minute.
-      {pattern, string} =
-        case :re.version() do
-          "8." <> _ -> {"(a*)\\1b", String.duplicate("a", 16_000) <> "cb"}
-          _pcre2 -> {"(?:\\X|\\p{M})*!!", "a" <> String.duplicate("\u0301", 8_000) <> "!7"}
-        end
+      # read again from every mark. One such string takes about a second; sixty in one call
+      # share the call's clock, where without it they took a minute.
+      {pattern, string} = {"(?:\\X|\\p{M})*!!", "a" <> String.duplicate("\u0301", 8_000) <> "!7"}
 
       many = %{
         "type" => "object",
@@ -1261,8 +1247,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
     # `\X[0-9]` against a letter and a megabyte of combining marks held its scheduler for
     # 25.7 s (a timer on that scheduler did not fire, and a kill did not land), and
     # `(?i)(\p{L}*)\1[0-9]` against a megabyte of one letter for 9.1 s, both on PCRE2. So
-    # a pattern holding either is not run against a string over 16,384 bytes. (On PCRE 8
-    # `\X` is charged as any read is, and the allowance stops it.)
+    # a pattern holding either is not run against a string over 16,384 bytes.
     @tag timeout: 120_000
     test "\\X and a back-reference are not run against a long string" do
       for {pattern, string} <- [
@@ -1283,21 +1268,18 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       end
 
       # A script run walks all its group matched each time the group closes, and the walk
-      # is charged nothing (PCRE2; PCRE 8 has no script runs and refuses the pattern).
-      # Anchored, 200,000 letters cost one reduction for every 180,000 ns.
-      unless match?("8." <> _, :re.version()) do
-        for group <- ["(*sr:", "(*script_run:", "(*asr:", "(*atomic_script_run:"] do
-          pattern = "^" <> group <> "\\p{L}*)!!"
-          schema = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
-          string = String.duplicate("a", 200_000) <> "!x"
+      # is charged nothing. Anchored, 200,000 letters cost one reduction for every 180,000 ns.
+      for group <- ["(*sr:", "(*script_run:", "(*asr:", "(*atomic_script_run:"] do
+        pattern = "^" <> group <> "\\p{L}*)!!"
+        schema = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
+        string = String.duplicate("a", 200_000) <> "!x"
 
-          {micros, answer} =
-            :timer.tc(fn -> BeamMCP.Schema.validate(%{"s" => string}, schema) end)
+        {micros, answer} =
+          :timer.tc(fn -> BeamMCP.Schema.validate(%{"s" => string}, schema) end)
 
-          assert {:error, reason} = answer, pattern
-          assert reason =~ "could not be matched against the required pattern in the work"
-          assert micros < 2_000_000, "#{pattern} took #{div(micros, 1000)} ms"
-        end
+        assert {:error, reason} = answer, pattern
+        assert reason =~ "could not be matched against the required pattern in the work"
+        assert micros < 2_000_000, "#{pattern} took #{div(micros, 1000)} ms"
       end
 
       # What they are for still works: clusters counted, and a quote closed by its like,
@@ -1337,8 +1319,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
             {"^X+$", false},
             {"^(?:\\(\\*sr:|X)++$", false}
           ] do
-        # PCRE 8 has neither `\X`'s cost nor script runs: there only `\1` is looked for.
-        refused? = anywhere? and (not match?("8." <> _, :re.version()) or pattern =~ "\\1")
+        refused? = anywhere?
         plain = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
         answer = BeamMCP.Schema.validate(%{"s" => string}, plain)
         assert match?({:error, "s could not be matched" <> _}, answer) == refused?, pattern
@@ -1438,13 +1419,8 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
           &match?({:ok, _}, Regex.compile(&1, "u"))
         )
 
-      # PCRE 8 refuses each of the five when it compiles it (it has no heap limit to set,
-      # and it will not compile a recursion that can loop), so on OTP 27 none can stand in a
-      # schema and there is nothing here to run; from OTP 28 all five compile.
-      case :re.version() do
-        "8." <> _ -> assert patterns == []
-        _pcre2 -> assert length(patterns) == 5
-      end
+      # All five compile on PCRE2 (OTP 28 on). OTP 27's PCRE 8 refused each of them.
+      assert length(patterns) == 5
 
       parent = self()
 

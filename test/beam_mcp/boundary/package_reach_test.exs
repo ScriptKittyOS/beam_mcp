@@ -65,16 +65,16 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :io,
     :io_lib,
     # The one reader of the wire's JSON from 1.0.2 (BeamMCP.JSON.decode/1); in stdlib from
-    # OTP 27, the floor.
+    # OTP 27, below the floor (28).
     :json,
     :lists,
     :logger,
     :maps,
-    # The schema's pattern check on OTP 27, whose library (PCRE 8) can stop counting and
-    # yielding in a match that tries more than one position: there a pattern is compiled
-    # with a prefix that makes it one try, and run with the step limit its allowance could
-    # spend, which `Regex` has no option for (Schema.one_try/1, run_once/3, 1.0.2).
-    # A pattern and a string; no code, name or file is reached through it. On Elixir 1.20
+    # The schema's pattern check: a short string's pattern is compiled with a prefix that
+    # makes it one try and run under a step limit, which `Regex` has no option for
+    # (Schema.one_try/1, run_once/3, 1.0.2), and whether a pattern holds a verb or a
+    # recursion is asked of the library by compiling it (Schema.compiles?/1). A pattern and
+    # a string; no code, name or file is reached through it. On Elixir 1.20
     # the package's `Regex` calls are inlined to this module as well.
     :re,
     :telemetry,
@@ -130,8 +130,6 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       # The declared build stops waiting on its keeper once the keeper has answered
       # (Declared.start_xref/0, 1.0.2); flushed, so no `:DOWN` is left in a host's mailbox.
       demonitor: 2,
-      # A quarter of the bytes still wanted, as characters (Stdio.read_chars_upto/2).
-      div: 2,
       element: 2,
       error: 1,
       error: 3,
@@ -152,8 +150,6 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       integer_to_binary: 1,
       integer_to_binary: 2,
       iolist_to_binary: 1,
-      # The OTP release number from `system_info/1`'s charlist (Stdio.otp_release/0).
-      list_to_integer: 1,
       is_map_key: 2,
       length: 1,
       make_ref: 0,
@@ -181,9 +177,6 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       # to it, because the runtime's library can end the process it runs in.
       spawn_monitor: 1,
       system_time: 0,
-      # `system_info(:otp_release)`: the stdio transport chooses how to read standard I/O by OTP
-      # release, because OTP 27's device decodes UTF-8 whatever its mode (Stdio.byte_exact!/0).
-      system_info: 1,
       # The adapter's own exception carried past this package's rescues to be re-raised as itself
       # (Transport.HTTP's adapter/1); a non-local return inside one process, reaching nothing.
       throw: 1,
@@ -262,9 +255,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       send_resp: 3
     ],
     Plug.Exception => [status: 1],
-    # `read/2` and `write/2`: OTP 27's standard I/O is read as characters in unicode mode, whose
-    # UTF-8 is the bytes sent (Stdio.byte_exact!/0); from OTP 28, `binread`/`binwrite` in latin1.
-    IO => [binread: 2, binwrite: 2, read: 2, write: 2]
+    # `binread`/`binwrite` on standard I/O in latin1 mode, which moves bytes unchanged
+    # (Stdio.byte_exact!/0). Through 1.0.2 OTP 27 also needed `read/2` and `write/2`.
+    IO => [binread: 2, binwrite: 2]
   }
 
   # The one atom the package makes from a binary: the argument keys a tool declared in its
@@ -279,7 +272,8 @@ defmodule BeamMCP.Boundary.PackageReachTest do
 
   # One call, two spellings by compiler: `String.to_atom/1` is inlined to
   # `:erlang.binary_to_atom(b, :utf8)` by Elixir up to 1.17 and to `:erlang.binary_to_atom(b)`
-  # by 1.18+ (measured on the CI floor leg, OTP 27 / Elixir 1.17). The census is about what the
+  # by 1.18+ (measured on the CI floor leg of 1.0.2, OTP 27 / Elixir 1.17; from 1.1.0 every
+  # supported compiler writes the /1 form, and the reading is kept for safety). The census is about what the
   # package can reach, and both spellings reach exactly the same thing, so the /2 form is read
   # as the /1 form here and the lists below carry one entry.
   defp same_call({from, {:erlang, :binary_to_atom, 2}}), do: {from, {:erlang, :binary_to_atom, 1}}
@@ -338,7 +332,7 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     unused = @named_not_called -- named
 
     # Each newer-OTP entry is named exactly where this VM loads it as a module: on OTP 29 the
-    # census must see `:graph`, on 27 and 28 it must not -- so an entry that leaves the
+    # census must see `:graph`, on 28 it must not -- so an entry that leaves the
     # package's maps, or one added without a module behind it, fails on the leg that can tell.
     not_a_module_here =
       Enum.reject(@named_on_newer_otp, &match?({:module, _}, Code.ensure_loaded(&1)))

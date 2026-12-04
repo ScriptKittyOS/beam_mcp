@@ -11,7 +11,9 @@
 #
 # Before (2026-10-19): CVE-2026-55737 (heap corruption in binary_to_term/1 decoding
 # LARGE_TUPLE_EXT), fixed in 27.3.4.15, 28.5.0.4 and 29.0.4; the floors above cover it.
+# From beam_mcp 1.1.0 the project's floor is OTP 28 (mix.exs says why), so line 27 has no
+# row: a runtime on it is refused here as a line with no patched release recorded, and by
+# mix.exs before that. Its last floor was 27.3.4.20.
 # major  floor
-27       27.3.4.20
 28       28.5.0.9
 29       29.1.3

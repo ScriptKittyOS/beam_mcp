@@ -575,11 +575,9 @@ defmodule BeamMCP.Transport.StdioTest do
       refute line =~ "smuggled"
     end
 
-    # The device a host has, on the release the suite runs on. OTP 27 hands the reader
-    # characters where OTP 28 and later hand it bytes, so the last two inputs are read
-    # differently there (on 1.0.1 and OTP 27 each of the five had its request served; on OTP
-    # 28 the first three). One assertion holds on every release: the request inside the frame
-    # is not answered.
+    # The device a host has, on the release the suite runs on (on 1.0.1 and OTP 27 each of the
+    # five had its request served; on OTP 28 the first three). The request inside the frame is
+    # not answered.
     @tag timeout: 180_000
     test "over a real pipe, no request inside a frame the reader cannot place is served" do
       line = "\n" <> @smuggled <> "\n"
@@ -614,32 +612,25 @@ defmodule BeamMCP.Transport.StdioTest do
     end
 
     @tag timeout: 60_000
-    test "over a real pipe, a frame with a character from U+0080 to U+00FF is served where bytes are counted" do
+    test "over a real pipe, a frame with a character from U+0080 to U+00FF is served" do
       body = Jason.encode!(%{"jsonrpc" => "2.0", "id" => "café", "method" => "ping"})
       out = over_pipe("Content-Length: #{byte_size(body)}\r\n\r\n" <> body <> request(2, "ping"))
 
       answers =
         out |> String.split("\n", trim: true) |> Enum.reject(&(&1 =~ "beam_mcp: "))
 
-      if :erlang.system_info(:otp_release) |> List.to_integer() >= 28 do
-        assert Enum.map(answers, &Jason.decode!(&1)["id"]) == ["café", 2], out
-      else
-        # OTP 27 hands the reader characters, and for these it cannot tell one byte from two:
-        # the frame is refused and is the last thing read. The same request on a line is
-        # served on every release (the pipe test at the top of this file).
-        assert [only] = answers, out
-        assert Jason.decode!(only)["error"]["message"] =~ "could not be counted in bytes"
-      end
+      # Through 1.0.2, on OTP 27, the device handed the reader characters, and for these it
+      # could not tell one byte from two: the frame was refused. From 1.1.0 (floor OTP 28) the
+      # device hands over bytes.
+      assert Enum.map(answers, &Jason.decode!(&1)["id"]) == ["café", 2], out
     end
 
-    # A line holding a byte that is not UTF-8, between two valid lines. From OTP 28 it is
-    # refused and is the last thing read. On OTP 27 the device hands the byte over as its
-    # Latin-1 character, and from that byte on it reads the rest of the input that way: the
-    # line is served, and the valid line behind it is served with its `é` read as two
-    # characters. The module's page says both; this holds each release to what it says, so
-    # a patch release of OTP 27 that reads another way is seen here.
+    # A line holding a byte that is not UTF-8, between two valid lines: refused, and the last
+    # thing read. Through 1.0.2, on OTP 27, the device handed the byte over as its Latin-1
+    # character and read the rest of the input that way, so the line was served (G-201); from
+    # 1.1.0 the floor is OTP 28.
     @tag timeout: 60_000
-    test "over a real pipe, a line that is not UTF-8: refused from OTP 28, and on OTP 27 read as Latin-1 with every line after it" do
+    test "over a real pipe, a line that is not UTF-8 is refused" do
       not_utf8 = ~s({"jsonrpc":"2.0","id":"caf) <> <<0xE9>> <> ~s(-2","method":"ping"}\n)
       out = over_pipe(request("café-1", "ping") <> not_utf8 <> request("café-3", "ping"))
 
@@ -649,15 +640,11 @@ defmodule BeamMCP.Transport.StdioTest do
         |> Enum.reject(&(&1 =~ "beam_mcp: "))
         |> Enum.map(&Jason.decode!/1)
 
-      if :erlang.system_info(:otp_release) |> List.to_integer() >= 28 do
-        assert [%{"id" => "café-1"}, %{"id" => nil, "error" => %{"message" => message}}] =
-                 answers,
-               out
+      assert [%{"id" => "café-1"}, %{"id" => nil, "error" => %{"message" => message}}] =
+               answers,
+             out
 
-        assert message =~ "reading stops here"
-      else
-        assert Enum.map(answers, & &1["id"]) == ["café-1", "café-2", "cafÃ©-3"], out
-      end
+      assert message =~ "reading stops here"
     end
   end
 
