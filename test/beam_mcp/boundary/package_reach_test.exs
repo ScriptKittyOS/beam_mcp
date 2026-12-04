@@ -62,6 +62,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :elixir_erl_pass,
     :erlang,
     :ets,
+    # The declared cache's lock (Surface.locked/4 and keep/3, 1.1.0): this node's lock, never
+    # another's (the node list is `[node()]`).
+    :global,
     :io,
     :io_lib,
     # The one reader of the wire's JSON from 1.0.2 (BeamMCP.JSON.decode/1); in stdlib from
@@ -70,6 +73,9 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     :lists,
     :logger,
     :maps,
+    # The declared cache (Surface.kept/2 and keep/3, 1.1.0): the package's one state between
+    # requests, a graph and what it was built from, under keys headed by `Surface`.
+    :persistent_term,
     # The schema's pattern check: a short string's pattern is compiled with a prefix that
     # makes it one try and run under a step limit, which `Regex` has no option for
     # (Schema.one_try/1, run_once/3, 1.0.2), and whether a pattern holds a verb or a
@@ -159,6 +165,8 @@ defmodule BeamMCP.Boundary.PackageReachTest do
       min: 2,
       monitor: 2,
       monotonic_time: 0,
+      # The one node the declared cache's lock is taken on: this one (Surface, 1.1.0).
+      node: 0,
       not: 1,
       phash2: 2,
       process_flag: 2,
@@ -204,6 +212,11 @@ defmodule BeamMCP.Boundary.PackageReachTest do
     Application => [load: 1, spec: 2],
     :application => [get_application: 1],
     :crypto => [hash: 2],
+    # The declared cache (1.1.0). A lock taken without waiting and released (`set_lock/3` with
+    # no retries, `del_lock/2`) on this node only, and the slot registry's update under a lock
+    # (`trans/3`); the store: read a kept graph, keep one. Nothing is erased by the package.
+    :global => [del_lock: 2, set_lock: 3, trans: 3],
+    :persistent_term => [get: 2, put: 2],
     :ets => [
       info: 2,
       lookup_element: 3,

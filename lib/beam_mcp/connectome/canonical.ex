@@ -255,10 +255,14 @@ defmodule BeamMCP.Connectome.Canonical do
     end
   end
 
-  # The one site that computes a digest. The algorithm is a variable bound from the option
-  # above, never a literal here, so the choice is the caller's and the page's, not this
-  # file's -- and the key-holding census counts this site alone.
-  defp digest(algorithm, bytes), do: :crypto.hash(algorithm, bytes)
+  # The one site that computes a digest. The algorithm is a variable bound from the caller's
+  # option, never a literal here, so the choice is the caller's and the page's, not this
+  # file's -- and the key-holding census counts this site alone. It hashes two things: the
+  # canonical bytes, and, for the declared cache's key (`Declared.inputs/1`), each beam a
+  # declared build reads; that digest stays inside the VM, compared and never written out.
+  @doc false
+  @spec digest(algorithm(), binary()) :: binary()
+  def digest(algorithm, bytes), do: :crypto.hash(algorithm, bytes)
 
   @doc """
   The observed sidecar: the weights, keyed by edge, in the same layout rules. Never hashed

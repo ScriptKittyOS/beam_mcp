@@ -50,7 +50,7 @@
         },
         {
           "name": "beam_mcp:use",
-          "value": "the canonical connectome digest, algorithm: :sha256 (the default)"
+          "value": "the canonical connectome digest, algorithm: :sha256 (the default); from 1.1.0 also the declared cache's key over each beam a build reads, kept in the VM"
         }
       ]
     },

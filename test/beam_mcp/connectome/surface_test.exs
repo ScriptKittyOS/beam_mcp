@@ -130,8 +130,9 @@ defmodule BeamMCP.Connectome.SurfaceTest do
 
   describe "a host that builds the declared graph once and serves what it kept" do
     # The declared graph changes only when code is loaded, and a build reads every beam in
-    # its scope. The moduledoc shows a host keeping the contents (and the graph, for the diff)
-    # from one build at start. These are that recipe, held to the bytes read/2 answers.
+    # its scope. Until 1.1.0 the moduledoc showed a host keeping the contents (and the graph,
+    # for the diff) from one build at start; from 1.1.0 the package keeps it itself
+    # (surface_cache_test.exs). A host that still keeps its own gets these bytes, held here.
     test "the contents kept from one read are the contents every later read answers" do
       assert {:ok, [kept]} = Surface.read("connectome://declared", declared: @declared)
 
@@ -253,13 +254,17 @@ defmodule BeamMCP.Connectome.SurfaceTest do
                Surface.call(%{graph: "reach"}, declared: @declared)
     end
 
-    test "call/2 never mutates: the collector's rows and every persistent term of this package's (none today) are equal before and after",
+    # From 1.1.0 the one thing a read keeps is the declared graph (G-193): its terms are
+    # `{Surface, :declared, _}` and the slot registry, and `surface_cache_test.exs` holds them.
+    # Everything else is as it was: the collector's rows and every other term of the package's.
+    test "call/2 never mutates: the collector's rows and every persistent term of this package's but the declared cache are equal before and after",
          %{collector: c} do
-      before = {Observed.rows(c), package_terms()}
+      before = {Observed.rows(c), package_terms() |> Enum.reject(&cache?/1)}
       {:ok, _} = Surface.call(%{graph: "observed"}, observed: c)
       {:ok, _} = Surface.call(%{graph: "diff"}, declared: @declared, observed: c, window: @window)
       {:ok, _} = Surface.read("connectome://declared", declared: @declared)
-      assert {Observed.rows(c), package_terms()} == before
+      assert {Observed.rows(c), package_terms() |> Enum.reject(&cache?/1)} == before
+      assert Enum.any?(package_terms(), &cache?/1)
     end
   end
 
@@ -470,8 +475,8 @@ defmodule BeamMCP.Connectome.SurfaceTest do
   end
 
   # Every persistent term whose key is a module of this package, or a tuple headed by one --
-  # none since the tracer moved to a trace session (027b), so this half compares two empty
-  # lists; it stays so a term that reappears is compared, not missed.
+  # none but the declared cache's since the tracer moved to a trace session (027b); the rest
+  # stays compared so a term that reappears is seen, not missed.
   defp package_terms do
     :persistent_term.get()
     |> Enum.filter(fn
@@ -486,4 +491,8 @@ defmodule BeamMCP.Connectome.SurfaceTest do
     end)
     |> Enum.sort()
   end
+
+  defp cache?({{Surface, :declared_slots}, _}), do: true
+  defp cache?({{Surface, :declared, _}, _}), do: true
+  defp cache?(_term), do: false
 end

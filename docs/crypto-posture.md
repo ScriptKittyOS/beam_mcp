@@ -14,12 +14,14 @@ disagree, the test is the record.
 
 **One primitive, one site.** The package computes digests and nothing else: `:crypto.hash/2`
 is the only cryptographic function called under `lib/`, and it is called at one site, in
-`BeamMCP.Connectome.Canonical`, over canonical bytes, with the algorithm a variable bound from
-the caller's option and never a literal. Every other `:crypto.` function, every
+`BeamMCP.Connectome.Canonical`, with the algorithm a variable bound from the caller's option
+and never a literal. It hashes two things: canonical bytes, and, from 1.1.0, each beam a
+declared build reads, with SHA-256, for the key the declared cache compares; that digest stays
+in the VM and is never written out. Every other `:crypto.` function, every
 `:public_key.` function, and every name that reads as key material is refused by census
 (`test/beam_mcp/boundary/no_key_holding_test.exs` "no line under lib/ names key material or
 calls a crypto function other than :crypto.hash/2" and ":crypto.hash/2 is called at one site,
-over canonical bytes, with the algorithm a variable").
+over canonical bytes and the declared cache's beams, with the algorithm a variable").
 
 **Three digests, named in the bytes.** A canonical envelope (the graph's and the diff
 record's) carries `"algorithm"` as a member: `"sha256"`, `"sha384"` or `"sha512"`, the SHA-2
