@@ -26,6 +26,8 @@ minor (`docs/api-stability.md`, "Support floors"). Each row has its entry in `CH
 | who | what changes | what to do |
 | --- | --- | --- |
 | a host on Erlang/OTP 27, or on Elixir 1.17 or 1.18 before 1.18.4 | `mix.exs` refuses the build: the floor is OTP 28 and Elixir 1.18.4. On OTP 27 a stdio line that is not UTF-8 was served as Latin-1, and a schema's pattern check could not always be stopped | move to OTP 28.5.0.9 or later and Elixir 1.18.4 or later; or pin `~> 1.0.2`, whose page says what OTP 27 does not hold, and which receives no further fixes (`SECURITY.md`) |
+| a client that sends more than 16,384 values (each value one, each key one more) to a method other than `tools/call`, or to a tool the catalog does not list; or a `tools/call` carrying more values than its tool's `inputSchema` admits | `-32600` before the body is decoded, with the request's id, where it got the method's answer, `-32601`, or the tool's schema refusal | nothing for an honest client of a host whose tools declare what they take; a host whose tool takes more than its schema says widens the schema (`maxItems`, `maxProperties`) |
+| a host that runs a server module above the core serving tools its `:catalog` option does not list | a call to such a tool may carry 16,384 values | list the tool in the catalog the transport is given |
 
 ## From `1.0.1` to `1.0.2`: a patch whose fixes change some answers
 

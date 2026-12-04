@@ -20,13 +20,25 @@ defmodule BeamMCP.JSON do
   other answer -- a parse error, a non-object -- is the decoder's, and its shape is not
   promised (see `decode/1`).
 
-  ## What the bounds do not bound
+  ## The values
 
-  The nesting bound removes one shape. It does not make a body cost its own size to decode.
-  A flat 1 MiB body of the shortest values, 262,143 one-byte strings, needs a 49 MiB heap
-  while it is read and leaves a value of about 10 MiB (measured on OTP 28 and 29; the shapes
-  are on `docs/threat-model.md`). That is what the terms cost under any decoder: a list cell
-  and a value for four bytes of body.
+  The nesting bound removes one shape. It does not make a body cost its own size to decode:
+  that is what the terms cost under any decoder, a list cell and a value for a few bytes of
+  body. A flat 1 MiB body of the shortest values, 262,143 one-byte strings, needs a heap of
+  up to 49 MiB while it is read and leaves a value of about 10 MiB (measured on OTP 28 and
+  29; the shapes are on `docs/threat-model.md`).
+
+  So the same walk counts the values a body carries: each string, number, `true`, `false`,
+  `null`, object and array is one, and each key is one more. The count is exact, the same
+  on every OTP release, and taking it builds nothing. Both transports hold a request to a
+  count before the decoder runs: 16,384 values, and for a `tools/call` that many plus
+  what the named tool's `inputSchema` admits in its arguments. A body of 16,384 values
+  or fewer is decoded as it comes. One over that is first read by OTP's `:json` keeping only
+  its `id`, its `method` and its `params.name` (a heap of 1 MiB at the cap, for every shape
+  measured), and refused before it is built if it carries more than its request may.
+  Measured on OTP 28 and 29, 16,384 values need a heap of 2 to 4 MiB to decode, 65,536 need
+  5 to 9, and 131,072 need 14 to 18. A tool whose schema bounds nothing admits what the body
+  cap does, so a tool that takes a vector or a table is still served.
 
   Until 1.0.2 the reader added to that. It asked Jason for ordered objects and walked them
   into maps, so every container was built twice, and every escape in a string cost a list
@@ -53,6 +65,13 @@ defmodule BeamMCP.JSON do
   # quadratic (about 7 s for one 1 MB request, measured on Jason 1.4.0). This bound is the
   # package's own, read in the same walk as the nesting, so it holds whatever the decoder is.
   @max_number 1_024
+
+  # The values a body may carry before it is asked what it is: a request of this many values
+  # or fewer is decoded as it comes, whatever its method. Measured on OTP 28 and 29, 16,384
+  # values need a heap of 2 to 4 MiB to decode, by shape; 262,143 need up to 49. A
+  # `tools/call` may carry this many plus what its tool's `inputSchema` admits
+  # (`BeamMCP.Catalog.max_values/2`).
+  @max_values 16_384
 
   @doc "The deepest nesting a body may carry: `#{@max_depth}` levels."
   @spec max_depth() :: pos_integer()
@@ -91,9 +110,145 @@ defmodule BeamMCP.JSON do
           {:ok, term()}
           | {:error,
              {:nesting, pos_integer(), pos_integer()} | {:duplicate_key, String.t()} | term()}
-  def decode(body) when is_binary(body) do
-    with :ok <- bound(nesting(body, 0, @max_depth)), do: read(body)
+  def decode(body) when is_binary(body), do: decode(body, :infinity)
+
+  @doc false
+  # `decode/1` with a bound on the values the body carries, read in the same walk as the
+  # nesting and the number, before anything is built. A value is a string, a number, `true`,
+  # `false`, `null`, an object or an array, each one; a key is one more. `max` is a count, or
+  # `:infinity`, or a function the transports pass: it is handed the body's survey (below)
+  # and answers the count that body may carry. A body of 16,384 values or fewer is
+  # never surveyed and never refused by its count. One over its count is refused with
+  # `{:error, {:value_count, count, max, id}}`, `id` being the request's id when its one
+  # `"id"` is a string or an integer, else `nil`. A function that answers anything but a
+  # count or `:infinity` is answered `{:error, {:budget, answer, id}}`: a transport's guard
+  # around the host's catalog returns its fault that way.
+  @spec decode(binary(), budget()) ::
+          {:ok, term()}
+          | {:error,
+             {:nesting, pos_integer(), pos_integer()}
+             | {:duplicate_key, String.t()}
+             | {:value_count, pos_integer(), non_neg_integer(), String.t() | integer() | nil}
+             | {:budget, term(), String.t() | integer() | nil}
+             | term()}
+  def decode(body, max) when is_binary(body) do
+    with {:ok, values} <- bound(nesting(body, 0, @max_depth, 0)),
+         :ok <- within(values, body, max) do
+      read(body)
+    end
   end
+
+  @typedoc false
+  @type budget() :: non_neg_integer() | :infinity | (survey() -> term())
+
+  @typedoc false
+  @type survey() :: %{
+          id: String.t() | integer() | nil,
+          method: String.t() | nil,
+          name: String.t() | nil
+        }
+
+  @doc false
+  # The values a request carries past what its tool admits, and the count under which a body
+  # is not surveyed at all.
+  @spec max_values() :: pos_integer()
+  def max_values, do: @max_values
+
+  defp within(_values, _body, :infinity), do: :ok
+  defp within(values, _body, max) when is_integer(max) and values <= max, do: :ok
+
+  defp within(values, _body, max) when is_integer(max),
+    do: {:error, {:value_count, values, max, nil}}
+
+  defp within(values, _body, max) when is_function(max, 1) and values <= @max_values, do: :ok
+
+  defp within(values, body, max) when is_function(max, 1) do
+    with {:ok, survey} <- survey(body) do
+      case max.(survey) do
+        :infinity ->
+          :ok
+
+        count when is_integer(count) and count >= 0 and values <= count ->
+          :ok
+
+        count when is_integer(count) and count >= 0 ->
+          {:error, {:value_count, values, count, survey.id}}
+
+        other ->
+          {:error, {:budget, other, survey.id}}
+      end
+    end
+  end
+
+  # What a body over the count asks, read by the same reader that will decode it, so the two
+  # cannot read it two ways: the request's `id`, `method` and `params.name`, each only if the
+  # body names it once and it is the type the request needs (a string, or for the id a string
+  # or an integer). Nothing else is kept: an array is `:x` however long, an object below
+  # `params` is `:x`, and a string is dropped by the value that holds it. Measured at the
+  # 1 MiB cap, for 24 shapes of body, on OTP 28 and 29: a heap of 1 MiB, where the decode of
+  # the same body needs up to 48.
+  defp survey(body) do
+    {value, :top, _rest} = :json.decode(body, :top, surveying())
+
+    case value do
+      %{} = top ->
+        params = Map.get(top, "params")
+
+        {:ok,
+         %{
+           id: one(top, "id", &(is_binary(&1) or is_integer(&1))),
+           method: one(top, "method", &is_binary/1),
+           name: if(is_map(params), do: one(params, "name", &is_binary/1))
+         }}
+
+      _other ->
+        {:ok, %{id: nil, method: nil, name: nil}}
+    end
+  catch
+    :error, reason -> {:error, {:invalid_json, reason}}
+  end
+
+  defp one(map, key, type?) do
+    case Map.get(map, key) do
+      {:repeated} -> nil
+      value -> if type?.(value), do: value
+    end
+  end
+
+  @kept %{1 => ["id", "method", "params"], 2 => ["name"]}
+
+  defp surveying do
+    %{
+      object_start: &survey_object_start/1,
+      object_push: &survey_object_push/3,
+      object_finish: &survey_object_finish/2,
+      array_start: &survey_array_start/1,
+      array_push: &survey_array_push/2,
+      array_finish: &survey_array_finish/2,
+      null: nil
+    }
+  end
+
+  defp survey_object_start(outer), do: {:object, depth(outer) + 1, %{}}
+
+  defp survey_object_push(key, value, {:object, depth, kept} = object) do
+    cond do
+      key not in Map.get(@kept, depth, []) -> object
+      is_map_key(kept, key) -> {:object, depth, Map.put(kept, key, {:repeated})}
+      true -> {:object, depth, Map.put(kept, key, value)}
+    end
+  end
+
+  defp survey_object_finish({:object, depth, kept}, outer) when depth <= 2, do: {kept, outer}
+  defp survey_object_finish(_object, outer), do: {:x, outer}
+
+  defp survey_array_start(outer), do: {:array, depth(outer) + 1}
+  defp survey_array_push(_value, array), do: array
+  defp survey_array_finish(_array, outer), do: {:x, outer}
+
+  defp depth(:top), do: 0
+  defp depth({_kind, depth, _kept}), do: depth
+  defp depth({:array, depth}), do: depth
 
   # Two reads, and nearly every body takes only the first. The first is `:json` as it comes,
   # but for one question asked as each object closes: did it hold fewer keys than pairs? If no
@@ -241,43 +396,55 @@ defmodule BeamMCP.JSON do
   def type_of(nil), do: "null"
   def type_of(_), do: "a scalar"
 
-  defp bound(:ok), do: :ok
+  defp bound({:ok, values}), do: {:ok, values}
   defp bound({:too_deep, depth}), do: {:error, {:nesting, depth, @max_depth}}
   defp bound(:number_too_long), do: {:error, {:number_too_long, @max_number}}
 
-  # Depth outside strings. An opening bracket that would pass the bound ends the walk: the
-  # refusal names the depth it reached, and nothing past it is read.
-  defp nesting(<<>>, _depth, _max), do: :ok
+  # Depth outside strings, and the values: one for each value that starts (an object, an
+  # array, a string, a number, true, false, null) and one for each key, which is a string that
+  # starts. An opening bracket that would pass the bound ends the walk: the refusal names the
+  # depth it reached, and nothing past it is read.
+  defp nesting(<<>>, _depth, _max, n), do: {:ok, n}
 
-  defp nesting(<<?[, _::binary>>, depth, max) when depth >= max, do: {:too_deep, depth + 1}
-  defp nesting(<<?{, _::binary>>, depth, max) when depth >= max, do: {:too_deep, depth + 1}
-  defp nesting(<<?[, rest::binary>>, depth, max), do: nesting(rest, depth + 1, max)
-  defp nesting(<<?{, rest::binary>>, depth, max), do: nesting(rest, depth + 1, max)
-  defp nesting(<<?], rest::binary>>, depth, max), do: nesting(rest, depth - 1, max)
-  defp nesting(<<?}, rest::binary>>, depth, max), do: nesting(rest, depth - 1, max)
-  defp nesting(<<?", rest::binary>>, depth, max), do: in_string(rest, depth, max)
+  defp nesting(<<?[, _::binary>>, depth, max, _n) when depth >= max, do: {:too_deep, depth + 1}
+  defp nesting(<<?{, _::binary>>, depth, max, _n) when depth >= max, do: {:too_deep, depth + 1}
+  defp nesting(<<?[, rest::binary>>, depth, max, n), do: nesting(rest, depth + 1, max, n + 1)
+  defp nesting(<<?{, rest::binary>>, depth, max, n), do: nesting(rest, depth + 1, max, n + 1)
+  defp nesting(<<?], rest::binary>>, depth, max, n), do: nesting(rest, depth - 1, max, n)
+  defp nesting(<<?}, rest::binary>>, depth, max, n), do: nesting(rest, depth - 1, max, n)
+  defp nesting(<<?", rest::binary>>, depth, max, n), do: in_string(rest, depth, max, n + 1)
 
-  defp nesting(<<c, rest::binary>>, depth, max) when c in ?0..?9 or c == ?-,
-    do: number(rest, depth, max, 1)
+  defp nesting(<<c, rest::binary>>, depth, max, n) when c in ?0..?9 or c == ?-,
+    do: number(rest, depth, max, 1, n + 1)
 
-  defp nesting(<<_, rest::binary>>, depth, max), do: nesting(rest, depth, max)
+  defp nesting(<<c, rest::binary>>, depth, max, n) when c in [?t, ?f, ?n],
+    do: nesting(rest, depth, max, n + 1)
+
+  defp nesting(<<_, rest::binary>>, depth, max, n), do: nesting(rest, depth, max, n)
 
   # A run of digits outside a string, counted from its sign or its first digit. The digit that
   # would pass the bound ends the walk, so nothing past it is read and the decoder never sees
-  # the number. Any other byte ends the run and is read again as what it is.
-  defp number(<<c, _::binary>>, _depth, _max, n) when c in ?0..?9 and n >= @max_number,
+  # the number. A fraction or an exponent is the same number, so its point, `e` and sign start
+  # a new run and not a new value; a minus sign counts in its run, as at the number's start.
+  # Any other byte ends the number and is read again as what it is.
+  defp number(<<c, _::binary>>, _depth, _max, run, _n) when c in ?0..?9 and run >= @max_number,
     do: :number_too_long
 
-  defp number(<<c, rest::binary>>, depth, max, n) when c in ?0..?9,
-    do: number(rest, depth, max, n + 1)
+  defp number(<<c, rest::binary>>, depth, max, run, n) when c in ?0..?9,
+    do: number(rest, depth, max, run + 1, n)
 
-  defp number(rest, depth, max, _n), do: nesting(rest, depth, max)
+  defp number(<<?-, rest::binary>>, depth, max, _run, n), do: number(rest, depth, max, 1, n)
+
+  defp number(<<c, rest::binary>>, depth, max, _run, n) when c in [?., ?e, ?E, ?+],
+    do: number(rest, depth, max, 0, n)
+
+  defp number(rest, depth, max, _run, n), do: nesting(rest, depth, max, n)
 
   # Inside a string a bracket is text; a backslash skips the byte it escapes, so an escaped
   # quote does not end the string. An unterminated string reaches the end of the body, which
   # is the decoder's parse error to give, not a nesting refusal.
-  defp in_string(<<>>, _depth, _max), do: :ok
-  defp in_string(<<?\\, _, rest::binary>>, depth, max), do: in_string(rest, depth, max)
-  defp in_string(<<?", rest::binary>>, depth, max), do: nesting(rest, depth, max)
-  defp in_string(<<_, rest::binary>>, depth, max), do: in_string(rest, depth, max)
+  defp in_string(<<>>, _depth, _max, n), do: {:ok, n}
+  defp in_string(<<?\\, _, rest::binary>>, depth, max, n), do: in_string(rest, depth, max, n)
+  defp in_string(<<?", rest::binary>>, depth, max, n), do: nesting(rest, depth, max, n)
+  defp in_string(<<_, rest::binary>>, depth, max, n), do: in_string(rest, depth, max, n)
 end

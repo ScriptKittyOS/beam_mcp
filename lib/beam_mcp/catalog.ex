@@ -575,6 +575,33 @@ defmodule BeamMCP.Catalog do
 
   def fetch(_catalog, _name), do: :error
 
+  @doc false
+  # The values a request may carry, asked by both transports of a body past
+  # `BeamMCP.JSON.max_values/0` before it is decoded: that many, and for a `tools/call` that
+  # many plus what the named tool's `inputSchema` admits in its arguments
+  # (`BeamMCP.Schema.max_values/1`). The tool is found by `fetch/2`, the one lookup the core
+  # makes, so the bound is the one for the tool the core would call. A tool the catalog does
+  # not list admits nothing past the base, and a schema that bounds nothing, nothing at all
+  # (`:infinity`). It calls the host's `capabilities/0`, and raises when that does.
+  @spec max_values(module() | nil, map()) :: non_neg_integer() | :infinity
+  def max_values(catalog, %{method: "tools/call", name: name})
+      when is_atom(catalog) and not is_nil(catalog) and is_binary(name) do
+    base = BeamMCP.JSON.max_values()
+
+    case fetch(catalog, name) do
+      {:ok, spec} ->
+        case BeamMCP.Schema.max_values(spec.input_schema) do
+          :infinity -> :infinity
+          values -> base + values
+        end
+
+      :error ->
+        base
+    end
+  end
+
+  def max_values(_catalog, _survey), do: BeamMCP.JSON.max_values()
+
   @doc """
   Checks that a module is a usable catalog, returning `:ok` or `{:error, reason}`.
 

@@ -197,6 +197,125 @@ defmodule BeamMCP.Schema do
   @spec check_schema(term()) :: result()
   def check_schema(schema), do: check_schema(schema, "the schema")
 
+  @doc false
+  # The most values an instance of `schema` can carry, counted as `BeamMCP.JSON` counts a body
+  # (each value one, each key one), or `:infinity` where the schema bounds nothing. Read as
+  # `validate/2` reads the schema, so no value it admits carries more: each kind the `type`
+  # allows (every kind when there is none); an array's `maxItems` times its `items`; an
+  # object's declared properties when `additionalProperties` is `false`, or `maxProperties`
+  # times the largest of its property and additional schemas; `const` and `enum` may only
+  # lower the answer. A keyword whose value is not well-formed bounds nothing here:
+  # `validate/2` refuses that schema on its own.
+  @spec max_values(term()) :: non_neg_integer() | :infinity
+  def max_values(schema) when is_map(schema) and not is_struct(schema) do
+    kinds =
+      case Map.get(schema, "type") do
+        nil -> @types
+        type -> List.wrap(type)
+      end
+
+    by_kind = kinds |> Enum.map(&kind_values(&1, schema)) |> largest()
+
+    [by_kind, const_values(schema), enum_values(schema)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.reduce(&least/2)
+  end
+
+  def max_values(_schema), do: :infinity
+
+  defp kind_values(kind, _schema) when kind in ["string", "integer", "number", "boolean", "null"],
+    do: 1
+
+  defp kind_values("array", schema) do
+    case Map.get(schema, "maxItems") do
+      0 ->
+        1
+
+      max when is_integer(max) and max > 0 ->
+        plus(1, times(max, max_values(Map.get(schema, "items", true))))
+
+      _none ->
+        :infinity
+    end
+  end
+
+  defp kind_values("object", schema) do
+    case Map.get(schema, "properties", %{}) do
+      %{} = properties when not is_struct(properties) ->
+        declared = Enum.map(properties, fn {_name, sub} -> max_values(sub) end)
+        additional = Map.get(schema, "additionalProperties", true)
+        least(only_declared(declared, additional), by_count(schema, declared, additional))
+
+      _malformed ->
+        :infinity
+    end
+  end
+
+  defp kind_values(_unknown, _schema), do: :infinity
+
+  # `additionalProperties: false`: the object holds the declared properties or fewer, each a
+  # key and its value.
+  defp only_declared(declared, false),
+    do: Enum.reduce(declared, 1, fn values, sum -> plus(sum, plus(1, values)) end)
+
+  defp only_declared(_declared, _additional), do: :infinity
+
+  # `maxProperties`: that many keys at most, each holding the largest value any of them may.
+  defp by_count(schema, declared, additional) do
+    case Map.get(schema, "maxProperties") do
+      0 ->
+        1
+
+      max when is_integer(max) and max > 0 ->
+        others =
+          case additional do
+            false -> []
+            %{} = sub when not is_struct(sub) -> [max_values(sub)]
+            _any -> [:infinity]
+          end
+
+        plus(1, times(max, plus(1, largest(declared ++ others))))
+
+      _none ->
+        :infinity
+    end
+  end
+
+  defp const_values(%{"const" => value}), do: json_values(value)
+  defp const_values(_schema), do: nil
+
+  defp enum_values(%{"enum" => values}) when is_list(values),
+    do: values |> Enum.map(&json_values/1) |> largest()
+
+  defp enum_values(_schema), do: nil
+
+  # A value's count, as the body carries it.
+  defp json_values(%{} = map) when not is_struct(map),
+    do: Enum.reduce(map, 1, fn {_key, value}, sum -> sum + 1 + json_values(value) end)
+
+  defp json_values(list) when is_list(list),
+    do: Enum.reduce(list, 1, fn value, sum -> sum + json_values(value) end)
+
+  defp json_values(_scalar), do: 1
+
+  defp largest([]), do: 0
+  defp largest(counts), do: Enum.reduce(counts, &greater/2)
+
+  defp greater(:infinity, _b), do: :infinity
+  defp greater(_a, :infinity), do: :infinity
+  defp greater(a, b), do: max(a, b)
+
+  defp least(:infinity, b), do: b
+  defp least(a, :infinity), do: a
+  defp least(a, b), do: min(a, b)
+
+  defp plus(:infinity, _b), do: :infinity
+  defp plus(_a, :infinity), do: :infinity
+  defp plus(a, b), do: a + b
+
+  defp times(_a, :infinity), do: :infinity
+  defp times(a, b), do: a * b
+
   # Sorted, as `check_properties/3` is: the first defect named is part of a -32603's text.
   defp check_schema(schema, where) when is_map(schema) and not is_struct(schema) do
     Enum.reduce_while(Enum.sort(schema), :ok, fn {key, value}, :ok ->
