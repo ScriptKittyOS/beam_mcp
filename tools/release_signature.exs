@@ -65,12 +65,12 @@
 # version are read from the tarball, never from the command line, and `sign` refuses a tarball
 # whose metadata does not name the release CI built.
 #
-# THE TOOL is beam_mcp_signer 0.5.0 from hex.pm, installed through tools/release_signature.lock
+# THE TOOL is beam_mcp_signer 1.0.2 from hex.pm, installed through tools/release_signature.lock
 # (each package's checksum, checked by Hex on download). In both repositories a release is
 # signed by a published, attested version of the signer, never by the tree being released.
 # ML-DSA-87 needs an OTP whose :crypto links OpenSSL 3.5 or later (OTP 28.1 and later).
 
-Mix.install([{:beam_mcp_signer, "== 0.5.0"}],
+Mix.install([{:beam_mcp_signer, "== 1.0.2"}],
   lockfile: Path.join(__DIR__, "release_signature.lock")
 )
 
