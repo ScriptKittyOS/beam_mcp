@@ -108,6 +108,16 @@ defmodule BeamMCP.ReadmeClaimsTest do
   end
 
   describe "what the package ships" do
+    test "the status is the 1.x promise, not a pre-1.0 caveat" do
+      readme = readme()
+      [status] = Regex.run(~r/^## Status\n(.*?)^## /ms, readme, capture: :all_but_first)
+
+      refute readme =~ ~r/pre-1\.0|API may change/i
+      assert status =~ "`1.x`, under semantic versioning"
+      assert status =~ "Pin `~> 1.0`."
+      assert status =~ "docs/api-stability.md"
+    end
+
     test "CHANGELOG.md is in the Hex files list" do
       # The red for this was asked of a built tarball, which proves the change. It does not
       # guard it: CHANGELOG.md could leave `files:` again and nothing would fail. r2's point,

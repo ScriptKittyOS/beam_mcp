@@ -10,6 +10,16 @@ gathers what `UPGRADING.md`, the README and `docs/will-not-implement.md` already
 place. The order is firm; the dates are not promised. When this page and one of those
 disagree, those are the record and this page is corrected.
 
+## Next: `1.1.0`, the OTP 28 floor and a security minor
+
+`1.1.0` raises the support floor to Erlang/OTP 28 and Elixir 1.18.4 (`UPGRADING.md`), and adds
+the bounds that change what is refused, which a patch release could not ship: a connectome graph
+kept between reads with one build at a time, a count on the values a request carries before it
+is decoded, and the others its CHANGELOG lists. It adds a signed list of revoked release keys,
+which `tools/release_signature.exs` checks, and signs tags from `v1.1.0` with an ECDSA P-384
+key. No line of `docs/public-api.txt` changes. It is not the first of the additions below: those
+start at `1.2.0`, in the order given, and `1.1.0` adds none of them.
+
 ## Now: `1.0.0`, the freeze
 
 `1.0.0` followed `0.13.0`: the public API and the stated threat model had each survived a full
@@ -52,7 +62,7 @@ instruments and pages, no public entry added, removed or changed (the suite in F
 on the validated OpenSSL FIPS provider, a CycloneDX SBOM attested to each release tarball, the
 documentation free of em dashes).
 
-## After `1.0.0`: additions at the minor
+## After `1.1.0`: additions at the minor, from `1.2.0`
 
 Decided, in this order, each additive so no `1.x` consumer is broken by it:
 
