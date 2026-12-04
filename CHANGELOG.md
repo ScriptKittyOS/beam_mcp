@@ -33,6 +33,22 @@ All notable changes to this project are documented here. The format follows
   test now holds the tool's pin, its lock and that page to one version. Nothing in the package
   changes.
 
+- **Tests and tools no longer trust the shared temporary directory.** A test that needs a
+  scratch directory gets it from one helper in `test/test_helper.exs`: a name with 128 random
+  bits, made by a call that fails if anything is already there, owner-only. Before, the names
+  could be guessed and an existing directory was accepted, so another account on the same
+  machine could put files where a test then ran code from (one test loads `.beam` files from
+  its directory). `tools/release_tarball.sh` and `tools/sbom.sh` write the checkout's
+  `.tool-versions` into a ref that has none (`v0.1.0` to `v0.3.1`), where before the version
+  manager read the nearest one above the scratch directory. Three scripts that changed to the
+  top of the checkout now stop when not in one. `test/scratch_rule_test.exs` holds the rule:
+  it fails on `System.tmp_dir` in a test outside the helper, on `mkdir -p` under the shared
+  directory in a tool, on a tool that runs mix from a `mktemp` directory without a
+  `.tool-versions` there, on an unchecked `mktemp` in a script without `set -e`, on a script
+  that makes a repository without clearing git's local variables, and on `cd "$(...)"` with an
+  unchecked answer. CI is not affected: each job there runs on its own new virtual machine.
+  Nothing in the package changes.
+
 ## [1.0.2] - 2026-12-03
 
 ### Fixed

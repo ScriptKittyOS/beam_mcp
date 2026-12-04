@@ -1,6 +1,36 @@
 # SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 # SPDX-License-Identifier: Apache-2.0
 
+# The one way a test makes a scratch directory (G-210; the gate's scratch step holds every test
+# under test/ to it). A name under the shared temporary directory that another account can
+# guess, made by a call that accepts a directory already there, hands that account the test's
+# files and anything the test then runs from them. Here the name carries 128 random bits; the
+# directory is made by mkdir(2), which fails if anything is already at the name and does not
+# follow a symbolic link left there; it is owner-only before anything is written into it; and
+# what is at the name afterwards must be that directory, not a link. The caller removes it.
+defmodule BeamMCP.TestTmp do
+  @moduledoc false
+
+  def dir!(label) when is_binary(label) do
+    unless label =~ ~r/\A[a-z0-9_-]{1,40}\z/, do: raise(ArgumentError, "label: #{inspect(label)}")
+    random = Base.encode32(:crypto.strong_rand_bytes(16), case: :lower, padding: false)
+    path = Path.join(System.tmp_dir!(), label <> "-" <> random)
+
+    case File.mkdir(path) do
+      :ok -> :ok
+      {:error, reason} -> raise "scratch directory #{path}: #{:file.format_error(reason)}"
+    end
+
+    File.chmod!(path, 0o700)
+    %File.Stat{type: :directory, mode: mode} = File.lstat!(path)
+
+    if Bitwise.band(mode, 0o077) != 0,
+      do: raise("scratch directory #{path}: mode #{inspect(mode, base: :octal)}")
+
+    path
+  end
+end
+
 # A hot reload of a module replaces the beam `mix test --cover` instrumented, and cover then
 # cannot collect that module at all (measured: `Observed` and `Tracer` vanished from the table
 # once the reload tests landed). Under cover those tests are excluded -- the gate runs the

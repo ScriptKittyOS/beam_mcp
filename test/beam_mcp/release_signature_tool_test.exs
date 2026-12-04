@@ -48,10 +48,7 @@ defmodule BeamMCP.ReleaseSignatureToolTest do
     if status != 2, do: flunk("the tool's first run (the install) exited #{status}:\n#{out}")
 
     dir =
-      Path.join(
-        System.tmp_dir!(),
-        "beam_mcp-release-signature-#{System.unique_integer([:positive])}"
-      )
+      BeamMCP.TestTmp.dir!("beam_mcp-release-signature")
 
     keys = Path.join(dir, "keys")
     File.mkdir_p!(keys)

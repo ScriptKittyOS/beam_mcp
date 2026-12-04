@@ -23,7 +23,7 @@ defmodule BeamMCP.Connectome.DeclaredScratchBeamTest do
     # them from one.
     setup do
       dir =
-        Path.join(System.tmp_dir!(), "beam_mcp_declared_#{System.unique_integer([:positive])}")
+        BeamMCP.TestTmp.dir!("beam_mcp_declared")
 
       File.mkdir_p!(dir)
 

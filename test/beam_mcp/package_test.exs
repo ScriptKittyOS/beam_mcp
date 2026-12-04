@@ -39,7 +39,7 @@ defmodule BeamMCP.PackageTest do
 
   setup_all do
     dir =
-      Path.join(System.tmp_dir!(), "beam_mcp_package_test_#{System.unique_integer([:positive])}")
+      BeamMCP.TestTmp.dir!("beam_mcp_package_test")
 
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)

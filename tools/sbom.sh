@@ -41,6 +41,10 @@ chmod +x "$bin"
 
 mkdir "$work/src"
 git -C "$root" -c tar.umask=022 archive --format=tar "$ref" | tar -x -C "$work/src"
+# The ref's .tool-versions decides the Elixir that builds. A ref without one gets this tree's:
+# with none, a version manager reads the nearest .tool-versions above the scratch directory,
+# which is in the shared temporary directory, where another account can put one (G-210).
+[ -f "$work/src/.tool-versions" ] || cp "$root/.tool-versions" "$work/src/.tool-versions"
 
 (cd "$work/src" && mix deps.get >/dev/null)
 "$bin" cyclonedx --only prod --format json --schema 1.6 --force --output "$out" "$work/src" >/dev/null

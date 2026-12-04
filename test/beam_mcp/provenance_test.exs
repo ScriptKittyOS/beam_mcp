@@ -110,7 +110,7 @@ defmodule BeamMCP.ProvenanceTest do
     [_, rest] = String.split(rest, "run: |\n", parts: 2)
     [script | _] = String.split(rest, "\n      - ", parts: 2)
 
-    dir = Path.join(System.tmp_dir!(), "beam_mcp-step-#{System.unique_integer([:positive])}")
+    dir = BeamMCP.TestTmp.dir!("beam_mcp-step")
     File.mkdir_p!(Path.join(dir, "bin"))
 
     for {command, text} <- fakes do
@@ -322,7 +322,7 @@ defmodule BeamMCP.ProvenanceTest do
     # Under bash and under sh, as the blocks that call it are: the page says so, and a
     # last review found this one run under bash alone.
     for shell <- ["bash", "sh"] do
-      dir = Path.join(System.tmp_dir!(), "tag-check-#{System.unique_integer([:positive])}")
+      dir = BeamMCP.TestTmp.dir!("tag-check")
       File.mkdir_p!(dir)
       on_exit(fn -> File.rm_rf!(dir) end)
       File.write!(Path.join(dir, "check.sh"), check)
@@ -715,7 +715,7 @@ defmodule BeamMCP.ProvenanceTest do
   # `w` names the release whose tool it runs: `tool_tag: "no"` fails that tag's check, and
   # `tool_commit: :without` has it name the commit with no tool.
   defp run_block(block, type, shell, opts) do
-    dir = Path.join(System.tmp_dir!(), "page-block-#{System.unique_integer([:positive])}")
+    dir = BeamMCP.TestTmp.dir!("page-block")
     for sub <- ["bin", "work"], do: File.mkdir_p!(Path.join(dir, sub))
     on_exit(fn -> File.rm_rf!(dir) end)
     commit = "0123456789abcdef0123456789abcdef01234567"
@@ -969,7 +969,7 @@ defmodule BeamMCP.ProvenanceTest do
   @tag timeout: 120_000
   test "the canonical tarball is canonical by structure: every entry 644, the order the sorted expansion of files:, the sha256 the checksum hex prints" do
     dir =
-      Path.join(System.tmp_dir!(), "beam_mcp-provenance-#{System.unique_integer([:positive])}")
+      BeamMCP.TestTmp.dir!("beam_mcp-provenance")
 
     File.mkdir_p!(dir)
     out = Path.join(dir, "canonical.tar")
@@ -1036,8 +1036,9 @@ defmodule BeamMCP.ProvenanceTest do
     pinned = "tools/hex-version" |> File.read!() |> String.trim()
     assert Version.parse!(pinned)
 
-    out =
-      Path.join(System.tmp_dir!(), "beam_mcp-hexpin-#{System.unique_integer([:positive])}.tar")
+    dir = BeamMCP.TestTmp.dir!("beam_mcp-hexpin")
+    on_exit(fn -> File.rm_rf!(dir) end)
+    out = Path.join(dir, "out.tar")
 
     {log, status} =
       System.cmd("bash", ["tools/release_tarball.sh", "HEAD", out],
