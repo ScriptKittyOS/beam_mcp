@@ -51,7 +51,7 @@ subjects = [
   {"spaces", dup.(" ") <> "!x"},
   {"ab", dup.("ab") <> "!x"},
   {"jamo", dup.("ᄀ") <> "ᅡ!x"},
-  {"zwj chain", dup.("👨‍") <> "!x"},
+  {"zwj chain", dup.("👨\u200D") <> "!x"},
   {"flags", dup.("🇦") <> "!x"}
 ]
 

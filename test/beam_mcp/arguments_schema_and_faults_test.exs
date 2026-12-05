@@ -1537,8 +1537,8 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
         filler <> "foo",
         "foo" <> filler,
         filler <> "\nfoo\n" <> filler,
-        filler <> "xy foo",
-        filler <> "xy foo",
+        filler <> "xy\u00A0foo",
+        filler <> "xy\u2028foo",
         filler <> "foofo",
         filler <> "éé",
         "",
