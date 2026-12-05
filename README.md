@@ -254,6 +254,11 @@ console handler writing to standard error
 The reader places every byte of its input or stops: a line that is not JSON, or a
 `Content-Length` frame it cannot place, is answered once and nothing after it is served (the
 module's documentation lists what ends the reading).
+By default it also reads the older `Content-Length` framing, which no MCP revision has: a
+filter or audit proxy in front must then frame both ways, or it does not see a request sent
+in a frame. `legacy_framing: false` turns that mode off: every message is a line, a line that
+is not a message is answered and the next one read, and a filter written for lines sees every
+request served. The default turns to `false` at 2.0.
 The stdio process serves one client, and that client decides how long: `shutdown` or `exit`
 ends the loop, and the client chooses the revision it is served under (narrow it with
 `supported_versions:`).
