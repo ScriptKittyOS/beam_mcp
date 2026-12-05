@@ -11,7 +11,12 @@
 # Generated patterns are run against long strings, and the wall time for each reduction the
 # process is charged is measured. Ordinary work is tens of nanoseconds a reduction. A run is
 # flagged at over 1,000 ns a reduction over at least 5 ms, or when it is still running at 2 s
-# and a kill takes over 100 ms to land. Two sets, each with a fixed seed:
+# and a kill takes over 100 ms to land. A flagged run is measured again, up to three times
+# in all, and stays flagged only if every run is: a construct the VM is not charged for goes
+# uncharged every time, while a first run's cold start does not recur (a CI runner once put a
+# charged pattern at 1,006 ns a reduction over 5 ms; its first run on a workstation took
+# five times its later ones, which were charged 95 to 113 ns a reduction).
+# Two sets, each with a fixed seed:
 #
 #   * pcre: patterns written in the library's own syntax, every construct PCRE2 has, as
 #     `pattern_dialect: :pcre` admits them. A flagged pattern must hold `\X`, a
@@ -259,13 +264,21 @@ IO.puts(
     "subjects of #{n} bytes"
 )
 
+# One run's verdict, {us, reds, kill, rate, flagged?}; a flagged run is measured again, and
+# the verdict is the first run that is not flagged, or the third that is.
+verdict = fn re, subject ->
+  Enum.reduce_while(1..3, nil, fn _, _ ->
+    {us, reds, kill} = measure.(re, subject)
+    rate = if is_integer(reds) and reds > 0, do: us * 1000 / reds, else: 0
+    flagged? = (us >= 5_000 and rate > 1_000) or kill > 100_000
+    {if(flagged?, do: :cont, else: :halt), {us, reds, kill, rate, flagged?}}
+  end)
+end
+
 {:ok, control} = :re.compile("\\X[0-9]", [:unicode])
-{control_us, control_reds, control_kill} = measure.(control, "a" <> dup.(mark) <> "!x")
 
-control_rate =
-  if is_integer(control_reds) and control_reds > 0, do: control_us * 1000 / control_reds, else: 0
-
-control? = (control_us >= 5_000 and control_rate > 1_000) or control_kill > 100_000
+{control_us, control_reds, _control_kill, control_rate, control?} =
+  verdict.(control, "a" <> dup.(mark) <> "!x")
 
 IO.puts(
   "positive control, \\X[0-9] against a cluster of marks: " <>
@@ -306,9 +319,8 @@ failed =
 
     rows =
       for {s, re} <- compiled, {name, subject} <- subjects do
-        {us, reds, kill} = measure.(re, subject)
-        rate = if is_integer(reds) and reds > 0, do: us * 1000 / reds, else: 0
-        {s, name, us, reds, kill, rate, (us >= 5_000 and rate > 1_000) or kill > 100_000}
+        {us, reds, kill, rate, flagged?} = verdict.(re, subject)
+        {s, name, us, reds, kill, rate, flagged?}
       end
 
     flagged = Enum.filter(rows, &elem(&1, 6))
