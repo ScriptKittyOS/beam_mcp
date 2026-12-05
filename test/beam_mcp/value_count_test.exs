@@ -384,6 +384,21 @@ defmodule BeamMCP.ValueCountTest do
   defp values(list) when is_list(list), do: Enum.reduce(list, 1, fn v, n -> n + values(v) end)
   defp values(_scalar), do: 1
 
+  # An object of up to five members whose keys are distinct by construction: each is its
+  # position followed by any printable string. `map_of/3` drew its keys from strings of up to
+  # four characters, which at a small generation size are nearly all "", and it raised
+  # `TooManyDuplicatesError` when ten draws in a row gave no new key (CI, seed 156989).
+  defp objects(inner) do
+    {string(:printable, max_length: 4), inner}
+    |> tuple()
+    |> list_of(max_length: 5)
+    |> map(fn members ->
+      members
+      |> Enum.with_index()
+      |> Map.new(fn {{key, value}, i} -> {Integer.to_string(i) <> key, value} end)
+    end)
+  end
+
   defp json_value do
     scalar =
       one_of([
@@ -398,7 +413,7 @@ defmodule BeamMCP.ValueCountTest do
     tree(scalar, fn inner ->
       one_of([
         list_of(inner, max_length: 5),
-        map_of(string(:printable, max_length: 4), inner, max_length: 5)
+        objects(inner)
       ])
     end)
   end
