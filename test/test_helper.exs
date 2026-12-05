@@ -1,6 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 # SPDX-License-Identifier: Apache-2.0
 
+# A git hook's environment, or a rebase's, names a repository: GIT_DIR, GIT_INDEX_FILE and the
+# rest of what `git rev-parse --local-env-vars` lists. Inherited, it sends every git command a
+# test runs for a repository of its own to that one instead (measured: the installed pre-commit
+# runs the gate, and a commit made in a worktree had the suite's fixtures commit, tag and write
+# config in the clone; tools/probe_git_env.sh plants it). GIT_AUTHOR_* and GIT_COMMITTER_* go
+# too: they override the identity a fixture sets. Cleared before anything else runs.
+{local_vars, 0} = System.cmd("git", ["rev-parse", "--local-env-vars"], env: [{"GIT_DIR", nil}])
+
+for var <-
+      String.split(local_vars) ++
+        ~w(GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE),
+    do: System.delete_env(var)
+
 # The one way a test makes a scratch directory (G-210; the gate's scratch step holds every test
 # under test/ to it). A name under the shared temporary directory that another account can
 # guess, made by a call that accepts a directory already there, hands that account the test's

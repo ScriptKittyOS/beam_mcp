@@ -8,6 +8,13 @@
 set -uo pipefail
 # `cd ""` succeeds and stays put, so an empty answer (not in a checkout) must stop here.
 _top=$(git rev-parse --show-toplevel) && [ -n "$_top" ] && cd "$_top" || { echo "$0: not inside a git checkout" >&2; exit 1; }
+# The installed pre-commit hook runs this gate, and git hands a hook GIT_DIR, GIT_INDEX_FILE and
+# the rest of what `git rev-parse --local-env-vars` lists (in a worktree, absolute paths). Every
+# step below finds this checkout from the directory it runs in; a step that makes a repository of
+# its own must not be sent to this one (tools/probe_git_env.sh). The identity variables override a
+# fixture's own.
+unset $(git rev-parse --local-env-vars) GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE \
+  GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
 
 fail=0
 note() { printf '  %-26s %s\n' "$1" "$2"; }
@@ -159,6 +166,7 @@ fi
 # where plug is present, and broke every stdio-only consumer until round 1. Asserted on the
 # artefact in a throwaway consumer project, because a compile that "succeeded" is not evidence.
 step "optional deps" bash tools/probe_optional_deps.sh
+step "git env"  bash tools/probe_git_env.sh
 
 # The dependency audit: no retired package, no package with a security advisory, in the lock
 # file -- `mix hex.audit`, built into Hex, reading OSV's advisories (tools/audit.sh says how
