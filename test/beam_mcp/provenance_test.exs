@@ -1236,12 +1236,18 @@ defmodule BeamMCP.ProvenanceTest do
     out = Path.join(dir, "canonical.tar")
 
     try do
-      # HEAD's tree, the way CI and the publisher build it. The lock's dependencies are the
-      # tree's own (the script resolves them; here they are already fetched).
-      # Under whatever Hex this machine has: the structure is the claim here, and the pin is
-      # the next test's. RELEASE_HEX is the script's own override, set to the installed version.
+      # Built the way CI and the publisher build it, from a commit: the tree this run reads,
+      # which is HEAD on a clean checkout (CI's case). Where tracked files differ from HEAD's,
+      # or a file is staged (the pre-commit hook's case, before the commit exists), it is
+      # HEAD with those changes, so a commit that adds a packaged file is checked with that
+      # file rather than refused for it. The lock's dependencies are the tree's own (the
+      # script resolves them). Under whatever Hex this machine has: the structure is the claim
+      # here, and the pin is the next test's. RELEASE_HEX is the script's own override, set to
+      # the installed version.
+      rev = tree_commit(dir)
+
       {log, 0} =
-        System.cmd("bash", ["tools/release_tarball.sh", "HEAD", out],
+        System.cmd("bash", ["tools/release_tarball.sh", rev, out],
           stderr_to_stdout: true,
           env: [{"RELEASE_HEX", installed_hex()}]
         )
@@ -1267,7 +1273,16 @@ defmodule BeamMCP.ProvenanceTest do
       # 2.5.2 (hex_core 0.20) the tarball's entries are sorted by name whatever files: says --
       # measured 2026-10-19, the change that put this test red on every pull request.
       [_, hex] = Regex.run(~r/built with Hex ([0-9][0-9.]*)/, log)
-      globbed = Enum.map(Mix.Project.config()[:package][:files], &Enum.sort(Path.wildcard(&1)))
+
+      # The globs expanded over the files that commit holds: an untracked file a glob reaches
+      # is in no build.
+      {listed, 0} = System.cmd("git", ["ls-tree", "-r", "--name-only", rev])
+      tracked = listed |> String.split("\n", trim: true) |> MapSet.new()
+
+      globbed =
+        Enum.map(Mix.Project.config()[:package][:files], fn glob ->
+          glob |> Path.wildcard() |> Enum.filter(&MapSet.member?(tracked, &1)) |> Enum.sort()
+        end)
 
       expected =
         if Version.compare(hex, "2.5.2") == :lt,
@@ -1340,6 +1355,45 @@ defmodule BeamMCP.ProvenanceTest do
     assert wf =~ ~s|ref="${INPUT_REF:-${GITHUB_SHA}}"|
     assert wf =~ ~s|hex=$(git show "${ref}:tools/hex-version"|
     assert wf =~ ~s|echo "RELEASE_HEX=${hex}" >> "$GITHUB_ENV"|
+  end
+
+  # A commit of the tree the gate reads: the index (the one git names, which during a commit's
+  # hook is the commit's own) with every tracked file as the working tree has it, written
+  # through a copy so neither the index nor the stash list is touched. HEAD when that tree is
+  # HEAD's.
+  defp tree_commit(dir) do
+    copy = Path.join(dir, "index")
+    File.cp!(index_file(), copy)
+
+    ident =
+      for who <- ["AUTHOR", "COMMITTER"],
+          {k, v} <- [{"NAME", "provenance test"}, {"EMAIL", "provenance-test@invalid"}],
+          do: {"GIT_#{who}_#{k}", v}
+
+    git = fn args ->
+      {out, 0} = System.cmd("git", args, env: [{"GIT_INDEX_FILE", copy} | ident])
+      String.trim(out)
+    end
+
+    _ = git.(["add", "--update"])
+    tree = git.(["write-tree"])
+
+    if tree == git.(["rev-parse", "HEAD^{tree}"]),
+      do: "HEAD",
+      else: git.(["-c", "commit.gpgSign=false", "commit-tree", tree, "-p", "HEAD", "-m", "tree"])
+  end
+
+  defp index_file do
+    case System.get_env("GIT_INDEX_FILE") do
+      nil ->
+        {path, 0} =
+          System.cmd("git", ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+
+        String.trim(path)
+
+      set ->
+        Path.expand(set)
+    end
   end
 
   defp installed_hex do

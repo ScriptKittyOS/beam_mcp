@@ -241,6 +241,16 @@ All notable changes to this project are documented here. The format follows
   unchecked answer. CI is not affected: each job there runs on its own new virtual machine.
   Nothing in the package changes.
 
+### Fixed
+
+- **The opt-in pre-commit hook passes a commit that adds a file to the package.** The test that
+  holds the release tarball canonical built it from `HEAD` and expanded `files:` over the
+  working tree, so a new module (in the working tree, not yet in `HEAD`) failed it, and such a
+  commit needed `--no-verify`, which skips the hook's other checks too. The test now builds from
+  a commit of the tree it reads: `HEAD` on a clean checkout, as in CI, or `HEAD` with the
+  tracked and staged changes, written through a copy of the index. Nothing in the package
+  changes.
+
 ## [1.0.2] - 2026-12-03
 
 ### Fixed
