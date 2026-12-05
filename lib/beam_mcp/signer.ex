@@ -8,9 +8,9 @@ defmodule BeamMCP.Signer do
   A signer is a module implementing this behaviour. `BeamMCP.Connectome.Canonical.signature/3`
   hands it the canonical bytes `BeamMCP.Connectome.Canonical.encode/2` produces for a graph -- the bytes whose digest the
   envelope names, the bytes a verifier re-derives -- and places what comes back beside them.
-  This package holds no key and calls no signing primitive; the reference implementation that
-  does -- Ed25519 through OTP's `:crypto`, the key handed in by the host in the options on
-  every call -- is the separate package `beam_mcp_signer`
+  This package holds no key and calls no signing primitive; the signers that do -- ML-DSA-87
+  and ECDSA P-384 through OTP's `:crypto` (and Ed25519, not recommended for new use), the key
+  handed in by the host in the options on every call -- are the separate package `beam_mcp_signer`
   (github.com/ScriptKittyOS/beam_mcp_signer), which a host adds and attaches; this package does
   not depend on it. `BeamMCP.Signer.None` is the one implementation here, and it signs nothing.
 

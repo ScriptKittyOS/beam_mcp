@@ -64,12 +64,15 @@ opts)` (two arguments with those names, `{:ok, signature}` or `{:error, reason}`
 census so that any widening is a visible act), and `BeamMCP.Connectome.Canonical.signature/3`,
 the one site that calls it, over the bytes `encode/2` produces, returning the signature beside
 them and moving no byte. The one implementation here, `BeamMCP.Signer.None`, signs nothing;
-the reference implementation that does, Ed25519 through OTP's `:crypto` with a key the host
-hands in under `opts[:private_key]`, is the separate package `beam_mcp_signer`, which a host
-attaches; it is never a dependency of this one. The post-quantum signature is another module
-behind the same callback, as this page said it would be, and changed nothing here: ML-DSA-87
-(FIPS 204, RFC 9964's COSE form) since `beam_mcp_signer` `0.3.0`, with ECDSA P-384 and keys held
-in AWS KMS since `0.4.0`, and a verifier with explicit policies since `0.5.0`. Transport
+the signers that do, through OTP's `:crypto` with a key the host hands in under
+`opts[:private_key]`, are the separate package `beam_mcp_signer`, which a host attaches; it is
+never a dependency of this one. For new use that package offers ML-DSA-87 (FIPS 204, RFC 9964's
+COSE form, since `0.3.0`) and ECDSA P-384 (FIPS 186-5, since `0.4.0`, with keys held in AWS KMS),
+each another module behind the same callback, as this page said they would be, and each
+changing nothing here; a verifier with explicit policies came in `0.5.0`. Its first signer,
+Ed25519, is kept for hosts that already sign with it and is not recommended for new use: the
+CNSA 2.0 algorithm suite lists ML-DSA-87 for signatures, and ECDSA P-384 from CNSA 1.0 where a
+classical signature is still needed, and lists no EdDSA. Transport
 encryption is the host's listener's; what its TLS gives, post-quantum key exchange and an
 ML-DSA-87 certificate included, is measured in the README's "Post-quantum TLS, measured". The
 package's own cryptographic use is listed in [`docs/cbom.cdx.json`](https://github.com/ScriptKittyOS/beam_mcp/blob/main/docs/cbom.cdx.json) (in the package too), a

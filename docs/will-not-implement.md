@@ -11,8 +11,9 @@ enforces it, by path and by name. **The tests are the proof; this page is the co
 request to cross one of these lines is a request for a different package: the *host* (the
 application that embeds this package, supplies its catalog and dispatch function, and owns
 every decision about them) for entries 1, 4, 7, 11, 12 and 13; a *signer* (a module behind the
-one callback `BeamMCP.Signer` names; the reference one is in the separate package
-`beam_mcp_signer`, Ed25519 through OTP's `:crypto`, the key under `opts[:private_key]`)
+one callback `BeamMCP.Signer` names; the ones this project publishes are in the separate
+package `beam_mcp_signer`, ML-DSA-87 and ECDSA P-384 through OTP's `:crypto`, the key under
+`opts[:private_key]`)
 for entries 2 and 3; a
 client, a logger, an authorization server or a graph-mining library that this project will not
 write, for entries 9, 5, 8 and 10; and for entry 6, the specification itself, since only it can

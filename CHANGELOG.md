@@ -102,6 +102,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The pages name ML-DSA-87 and ECDSA P-384 as the signers for new use.**
+  `docs/crypto-posture.md`, `docs/connectome.md`, `docs/connectome-canonical.md`,
+  `docs/will-not-implement.md` and `BeamMCP.Signer`'s documentation no longer call Ed25519
+  "the reference implementation": `beam_mcp_signer` keeps it for hosts that already sign with
+  it, and from its 1.1.0 it is not recommended for new use, since the CNSA 2.0 algorithm suite
+  lists no EdDSA. Nothing in this package changes; `:ed25519` stays a scheme name.
+
 - **The verification page's blocks run in a directory of their own, and read no clone.**
   The first block makes a directory under your home (`mktemp -d "$HOME/.release-check.XXXXXX"`)
   and every block runs there; the tag check reads a repository the page makes in it and
