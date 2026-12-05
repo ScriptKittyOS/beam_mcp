@@ -103,8 +103,8 @@ if Code.ensure_loaded?(Plug) do
         chunked body is read chunk by chunk on a per-chunk clock that no deadline above it can
         bound. The body is read as UTF-8 JSON and as nothing else: a `Content-Type` that is
         not `application/json` (alone or with `charset=utf-8`) and any `Content-Encoding` but
-        `identity` are refused with `415` before the read; a request with no `Content-Type`
-        is served. The `408` is this Plug's
+        `identity` are refused with `415` before the read, and so is a request with no
+        `Content-Type` unless `:allow_missing_content_type` is set (below). The `408` is this Plug's
         JSON-RPC refusal, with `connection: close` over HTTP/1.1 (over HTTP/2 the stream ends
         with the response); nothing is written to the host's log for it: the adapter's own
         error-level line at its read timeout no longer fires, since the deadline is this Plug's.
@@ -125,6 +125,15 @@ if Code.ensure_loaded?(Plug) do
         taken for a hold. A DoS control, and the host's to set. The default is a chosen number
         with its reasoning beside the constant, not the adapter's default (which it was,
         unstated, for two releases).
+      * `:allow_missing_content_type`: `true` or `false`, default `false` (from 1.1.0). A
+        request with no `Content-Type` is refused with `415` before the body is read, like one
+        whose `Content-Type` is not `application/json`. `true` serves it, as 1.0.x did. The
+        specification does not ask a client to send the header, but the clients checked for
+        1.1.0 all send `application/json` on every POST: the TypeScript SDK (1.30.0 measured;
+        1.32.2 and 2.4.0 read), the Python SDK (1.26.0 measured; 2.3.0 read), the conformance
+        suite (0.2.0-alpha.11 measured) and the Inspector (2.18.0, read). Set it for a client
+        that omits the header, and know what it costs: a hop in front that inspects only
+        bodies labelled JSON does not inspect an unlabelled one.
 
     The bytes are the ones the client sent, not a re-encoding of them. A signature covers
     bytes, so handing a hook `Jason.encode!(Jason.decode!(body))` would break every correct
@@ -251,6 +260,7 @@ if Code.ensure_loaded?(Plug) do
       :authorize_body,
       :read_timeout,
       :connection_timeout,
+      :allow_missing_content_type,
       :server
     ]
 
@@ -288,6 +298,17 @@ if Code.ensure_loaded?(Plug) do
     # Optional, so absence is fine and a wrong shape is not. Validated at init for the same
     # reason `:authorize` is: a host that mis-wires this learns at startup, not from the first
     # signed request in production.
+    defp validate_allow_missing_content_type!(flag) when is_boolean(flag), do: flag
+
+    defp validate_allow_missing_content_type!(other) do
+      raise ArgumentError, """
+      BeamMCP.Transport.HTTP's :allow_missing_content_type option must be true or false
+      (default false: a request with no Content-Type is refused with 415).
+
+      Got: #{inspect(other)}
+      """
+    end
+
     defp validate_authorize_body!(nil), do: nil
 
     defp validate_authorize_body!(fun) when is_function(fun, 2), do: fun
@@ -385,6 +406,10 @@ if Code.ensure_loaded?(Plug) do
         allowed_origins: origins,
         read_timeout: read_timeout,
         connection_timeout: connection_timeout,
+        allow_missing_content_type:
+          validate_allow_missing_content_type!(
+            Keyword.get(opts, :allow_missing_content_type, false)
+          ),
         server: validate_server!(Keyword.get(opts, :server, Server)),
         # This transport serves the 2026-07-28 stateless model and refuses every other
         # revision on every POST, so the core it builds advertises exactly that -- in
@@ -580,7 +605,8 @@ if Code.ensure_loaded?(Plug) do
              {:ok, conn} <- check_method(conn) |> as(:method),
              {:ok, conn} <- check_length_declared(conn) |> as(:framing),
              {:ok, conn} <- check_content_coding(conn) |> as(:content_coding),
-             {:ok, conn} <- check_content_type(conn) |> as(:content_type),
+             {:ok, conn} <-
+               check_content_type(conn, opts.allow_missing_content_type) |> as(:content_type),
              {:ok, conn} <- check_one_line_each(conn) |> as(:header),
              {:ok, conn} <- check_header_text(conn) |> as(:header),
              conn = one_spelling(conn),
@@ -863,17 +889,20 @@ if Code.ensure_loaded?(Plug) do
     # `charset`, a second type or a second line is a value two readers can take two ways.
     # The refusal does not repeat the header.
     #
-    # A REQUEST WITH NO CONTENT-TYPE IS SERVED. Neither revision of the specification asks a
-    # client to send one, so refusing its absence would refuse conforming clients. What that
-    # leaves is on the threat-model page: a hop that inspects only what is labelled JSON does
-    # not inspect an unlabelled body, and a host behind one refuses the absence in
-    # `authorize/1`, which is handed the headers.
+    # A REQUEST WITH NO CONTENT-TYPE IS REFUSED (from 1.1.0), with the same 415. Neither
+    # revision of the specification asks a client to send one, which is why 1.0.x served it;
+    # but every client checked sends `application/json` on every POST (the TypeScript and
+    # Python SDKs and the conformance suite measured, the Inspector read), so the refusal costs those clients
+    # nothing, and an unlabelled body is one a hop that inspects only what is labelled JSON
+    # does not inspect. `allow_missing_content_type: true` serves it as 1.0.x did, for a host
+    # whose client omits the header. RFC 9110 8.3 lets a recipient treat an unlabelled body
+    # as application/octet-stream, which this server does not read.
     @json_type ~r/\A[ \t]*application\/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?[ \t]*\z/i
 
-    defp check_content_type(conn) do
+    defp check_content_type(conn, allow_missing?) do
       case get_req_header(conn, "content-type") do
         [] ->
-          {:ok, conn}
+          if allow_missing?, do: {:ok, conn}, else: missing_type(conn)
 
         [value] ->
           if Regex.match?(@json_type, value), do: {:ok, conn}, else: unsupported_type(conn)
@@ -881,6 +910,16 @@ if Code.ensure_loaded?(Plug) do
         _several ->
           unsupported_type(conn)
       end
+    end
+
+    defp missing_type(conn) do
+      {:refused, put_resp_header(conn, "accept", "application/json"), 415,
+       error(
+         nil,
+         -32_600,
+         "Request has no Content-Type; the body is read only as application/json, " <>
+           "and is not read"
+       )}
     end
 
     defp unsupported_type(conn) do

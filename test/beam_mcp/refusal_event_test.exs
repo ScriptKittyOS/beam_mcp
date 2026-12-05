@@ -190,6 +190,10 @@ defmodule BeamMCP.RefusalEventTest do
       conn = ping() |> request(name) |> put_req_header("content-type", "text/plain")
       assert HTTP.call(conn, opts(name)).status == 415
       assert seen(:content_type, :http, 415, -32_600)
+
+      conn = ping() |> request(name) |> delete_req_header("content-type")
+      assert HTTP.call(conn, opts(name)).status == 415
+      assert seen(:content_type, :http, 415, -32_600)
     end
 
     test "a header the body disagrees with: :header", %{name: name} do

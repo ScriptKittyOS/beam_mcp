@@ -508,10 +508,12 @@ and every request is a parse error.
 **The body is JSON, and a request that says otherwise is refused.** A `Content-Type` that is
 not `application/json` (alone or with `charset=utf-8`) and any `Content-Encoding` but
 `identity` are answered `415` before the body is read and before `authorize/1` is asked, so
-what a proxy in front inspects as JSON is what this Plug serves as JSON. A request with no
-`Content-Type` is served: the specification does not ask a client to send one. If a filter in
-front of your server inspects only bodies labelled JSON, refuse the absence in `authorize/1`,
-which is handed the headers.
+what a proxy in front inspects as JSON is what this Plug serves as JSON. From 1.1.0 a request
+with no `Content-Type` is answered `415` too: the specification does not ask a client to send
+one, but every client checked sends `application/json` (the TypeScript and Python SDKs, the
+Inspector, the conformance suite). For a client that omits it, `allow_missing_content_type:
+true` serves the request as 1.0.x did; a filter in front that inspects only bodies labelled
+JSON then does not inspect it.
 
 **A refusal issued before the body is read ends the connection, and says so.** The `Origin`
 `403`, the `405`, `authorize/1`'s refusals and the body-cap `413` are all issued before this

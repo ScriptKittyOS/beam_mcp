@@ -102,6 +102,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Over HTTP, a request with no `Content-Type` is refused with `415`, as one with another
+  media type is; `allow_missing_content_type: true` serves it.** 1.0.x served an unlabelled
+  body, since the specification does not ask a client to send the header; a filter in front
+  that inspects only what is labelled JSON did not inspect it. Every client checked sends
+  `application/json` on every POST: the TypeScript SDK (1.30.0 measured; 1.32.2 and 2.4.0
+  read), the Python SDK (1.26.0 measured; 2.3.0 read), the conformance suite (0.2.0-alpha.11
+  measured) and the Inspector (2.18.0, read). The refusal comes before the body is read and
+  before `authorize/1` is asked, with `Accept: application/json` and `connection: close`, and
+  emits the `:content_type` refusal event. You are affected if a client of yours sends a POST
+  without the header: it now gets `415` / `-32600`. Set `allow_missing_content_type: true` on
+  `BeamMCP.Transport.HTTP` to serve it as before.
+
 - **The pages name ML-DSA-87 and ECDSA P-384 as the signers for new use.**
   `docs/crypto-posture.md`, `docs/connectome.md`, `docs/connectome-canonical.md`,
   `docs/will-not-implement.md` and `BeamMCP.Signer`'s documentation no longer call Ed25519

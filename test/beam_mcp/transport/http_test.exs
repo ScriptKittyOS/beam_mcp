@@ -71,8 +71,10 @@ defmodule BeamMCP.Transport.HTTPTest do
 
   # Standard headers are REQUIRED, so the helper supplies them from the body unless a test
   # overrides them. A test that wants to omit or corrupt one passes it explicitly.
+  # What every client checked sends on every POST (the TypeScript and Python SDKs, the
+  # Inspector, the conformance suite), and from 1.1.0 what a request must carry by default.
   defp std_headers(body) do
-    base = [{@hdr, @modern}]
+    base = [{"content-type", "application/json"}, {@hdr, @modern}]
     base = if m = body["method"], do: base ++ [{"mcp-method", m}], else: base
 
     case body do
@@ -393,6 +395,7 @@ defmodule BeamMCP.Transport.HTTPTest do
       conn =
         :post
         |> conn("/mcp", "")
+        |> put_req_header("content-type", "application/json")
         |> put_req_header(@hdr, @modern)
         |> put_req_header("mcp-method", "tools/list")
         |> HTTP.call(opts())
@@ -405,6 +408,7 @@ defmodule BeamMCP.Transport.HTTPTest do
       conn =
         :post
         |> conn("/mcp", "{not json")
+        |> put_req_header("content-type", "application/json")
         |> put_req_header(@hdr, @modern)
         |> put_req_header("mcp-method", "tools/list")
         |> HTTP.call(opts())
@@ -417,6 +421,7 @@ defmodule BeamMCP.Transport.HTTPTest do
       conn =
         :post
         |> conn("/mcp", "[]")
+        |> put_req_header("content-type", "application/json")
         |> put_req_header(@hdr, @modern)
         |> put_req_header("mcp-method", "tools/list")
         |> HTTP.call(opts())
@@ -670,6 +675,7 @@ defmodule BeamMCP.Transport.HTTPTest do
           "/mcp",
           Jason.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list", "pad" => big})
         )
+        |> put_req_header("content-type", "application/json")
         |> put_req_header(@hdr, @modern)
         |> put_req_header("mcp-method", "tools/list")
         |> HTTP.call(opts())
@@ -2761,7 +2767,9 @@ defmodule BeamMCP.Transport.HTTPTest do
     defp typed_post(headers, o \\ nil, body \\ nil) do
       message = msg("tools/call", %{"params" => %{"name" => "echo", "arguments" => %{}}})
       conn = conn(:post, "/mcp", body || Jason.encode!(message))
-      conn = %{conn | req_headers: std_headers(message) ++ headers}
+      # The test's own Content-Type lines, or none: the standard one is taken out first.
+      std = Enum.reject(std_headers(message), &match?({"content-type", _}, &1))
+      conn = %{conn | req_headers: std ++ headers}
       HTTP.call(conn, o || watched())
     end
 
@@ -2831,11 +2839,46 @@ defmodule BeamMCP.Transport.HTTPTest do
       end
     end
 
-    test "a request with no Content-Type is served: the specification does not require one" do
+    test "a request with no Content-Type is 415 by default, and nothing after it happens" do
       conn = typed_post([])
       assert get_req_header(conn, "content-type") == []
+      assert conn.status == 415
+      assert %{"id" => nil, "error" => %{"code" => -32_600, "message" => text}} = body!(conn)
+      assert text =~ "Content-Type"
+      assert get_resp_header(conn, "accept") == ["application/json"]
+      assert get_resp_header(conn, "connection") == ["close"]
+      refute_received :dispatched
+      refute_received :asked
+    end
+
+    test "allow_missing_content_type: true serves a request with no Content-Type, and only that" do
+      allowing = watched(allow_missing_content_type: true)
+
+      conn = typed_post([], allowing)
       assert conn.status == 200
       assert_received :dispatched
+
+      # The option admits the absence, not another media type or a second line.
+      for headers <- [
+            [{"content-type", "text/plain"}],
+            [{"content-type", "application/json"}, {"content-type", "application/json"}]
+          ] do
+        assert typed_post(headers, allowing).status == 415
+        refute_received :dispatched
+      end
+
+      # And the option is the Plug's: it does not reach the server's new/1.
+      refute Keyword.has_key?(allowing.server_opts, :allow_missing_content_type)
+    end
+
+    test "allow_missing_content_type takes true or false, and nothing else, at init" do
+      for bad <- [nil, "true", 1, :yes] do
+        e = assert_raise ArgumentError, fn -> watched(allow_missing_content_type: bad) end
+        assert e.message =~ ":allow_missing_content_type"
+      end
+
+      assert watched(allow_missing_content_type: false).allow_missing_content_type == false
+      assert watched().allow_missing_content_type == false
     end
 
     test "two Content-Type lines are 415, whatever each says" do
