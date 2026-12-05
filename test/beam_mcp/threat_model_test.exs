@@ -27,6 +27,7 @@ defmodule BeamMCP.ThreatModelTest do
   alias BeamMCP.Transport.{HTTP, Stdio}
 
   @root Path.expand("../..", __DIR__)
+  alias BeamMCP.Test.Heap
   @page "docs/threat-model.md"
   @hdr "mcp-protocol-version"
   @modern "2026-07-28"
@@ -273,30 +274,18 @@ defmodule BeamMCP.ThreatModelTest do
       # The figure docs/threat-model.md states. The costliest shape measured is the shortest
       # string: 262,143 one-byte strings, 49 MiB on OTP 28 and 29 (78 MiB on 1.0.1). What is
       # left is what the terms themselves cost: a list cell and a value for four bytes of body.
-      shapes = [
-        ~s({}),
-        ~s([]),
-        ~s(0),
-        ~s(0.5),
-        ~s(""),
-        ~s("a"),
-        ~S("\n"),
-        ~S("A"),
-        ~s({"k":0}),
-        ~s({"k":"v"}),
-        ~S({"k":"\n"}),
-        ~s({"a":0,"b":0}),
-        ~s([0]),
-        ~s([[]]),
-        ~s([""]),
-        ~s({"":{}}),
-        ~s(null),
-        ~s(-1),
-        ~s(1e1)
-      ]
 
-      for shape <- shapes do
-        assert decoded_within?(full_of(shape), 64), "#{shape}, repeated to the cap, passed 64 MiB"
+      for shape <- Heap.shapes() do
+        body = full_of(shape)
+
+        # On a failure, what the same runtime needs for this body, measured at once: the least
+        # heap it decodes within, and whether a second try at 64 MiB passes. A bound passed on
+        # every try and one passed once read differently, and the message says which.
+        assert decoded_within?(body, 64),
+               "#{shape}, repeated to the cap, passed 64 MiB (measured then: the least heap it " <>
+                 "decodes within, #{inspect(Heap.least_mib(body))} MiB; a second try at 64 MiB " <>
+                 "#{if decoded_within?(body, 64), do: "decoded", else: "passed it again"}; " <>
+                 "#{Heap.runtime()})"
       end
     end
 
@@ -420,43 +409,10 @@ defmodule BeamMCP.ThreatModelTest do
       end
     end
 
-    # The shape, repeated in one array until one more would pass the cap.
-    defp full_of(item) do
-      count = div(@cap - 2, byte_size(item) + 1)
-      body = "[" <> (item |> List.duplicate(count) |> Enum.join(",")) <> "]"
-      true = byte_size(body) <= @cap and byte_size(body) > @cap - 16
-      body
-    end
-
-    # Whether the body decodes in a process whose heap may not pass `mib` MiB. The body is
-    # one binary held outside the heap and the value is not sent back, so the heap measured
-    # is the reader's own.
-    defp decoded_within?(body, mib), do: within?(body, mib, &match?({:ok, _}, &1))
-
-    # The same for a body the reader refuses: it answered, and was not killed for its heap.
-    defp answered_within?(body, mib), do: within?(body, mib, &match?({:error, _}, &1))
-
-    defp within?(body, mib, expected?) do
-      parent = self()
-      words = div(mib * 1_048_576, :erlang.system_info(:wordsize))
-
-      {pid, ref} =
-        :erlang.spawn_opt(
-          fn -> send(parent, {:decoded, self(), expected?.(BeamMCP.JSON.decode(body))}) end,
-          [:monitor, max_heap_size: %{size: words, kill: true, error_logger: false}]
-        )
-
-      receive do
-        {:DOWN, ^ref, :process, ^pid, :killed} ->
-          false
-
-        {:decoded, ^pid, decoded?} ->
-          Process.demonitor(ref, [:flush])
-          decoded?
-      after
-        60_000 -> flunk("no answer in 60 s")
-      end
-    end
+    # One way of measuring, shared with tools/heap_probe.exs (test/support/beam_mcp/heap.ex).
+    defdelegate full_of(item), to: Heap
+    defdelegate decoded_within?(body, mib), to: Heap
+    defdelegate answered_within?(body, mib), to: Heap
   end
 
   describe "a number longer than 1,024 characters is refused before the decoder runs" do

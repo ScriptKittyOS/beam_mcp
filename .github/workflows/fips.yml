@@ -208,3 +208,10 @@ jobs:
           -e 'Application.load(:crypto)'
           -e 'unless apply(:crypto, :info_fips, []) == :enabled, do: raise("FIPS mode is not enabled"); IO.puts("FIPS enabled, provider " <> to_string(Map.fetch!(apply(:crypto, :info, []), :fips_provider_buildinfo)))'
           -S mix test
+
+      # The heap a body at the size cap needs on this runtime, per shape, five times: two of the
+      # suite's four sightings of a run past its 64 MiB bound were on this workflow's legs, and
+      # a workstation never needs more than 44. FIPS mode off: the decoder makes no crypto call.
+      - name: the heap a body at the size cap needs, on this runtime
+        if: ${{ !cancelled() }}
+        run: MIX_ENV=test mix run --no-start tools/heap_probe.exs 5
