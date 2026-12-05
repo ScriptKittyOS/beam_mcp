@@ -414,7 +414,8 @@ done
 #
 # The limit, stated: this is a census over PATHS. A board identifier or a consumer's name inside
 # a tracked file is not seen here, because the pattern that would find it would itself be the
-# thing this step exists to keep out of a public script. Both the ignore rule and the patterns
+# thing this step exists to keep out of a public script. (Terms kept outside the tree are held against
+# file contents by the next step, `kept terms`.) Both the ignore rule and the patterns
 # below are root-anchored: a nested `lib/.internal/` is neither ignored nor detected.
 internal_dir=".internal"
 allowlist="tools/publication-allowlist.txt"
@@ -500,6 +501,21 @@ if git cat-file -e origin/main:docs/public-api.txt 2>/dev/null; then
 else
   note "baseline" "pass (origin/main does not resolve here; the baseline was not diffed -- this line is not evidence)"
 fi
+
+# Kept terms: words the maintainers keep outside the tree, held against every tracked file by
+# tools/kept_terms.sh, which says where they come from. Where none are supplied -- a fork, a
+# clone without the setting -- the line says the check did not run, and the gate does not pass
+# on it as if it had; CI supplies them from a repository secret and requires them
+# (PUBLICATION_TERMS_REQUIRED=1), so there an empty secret is a failure.
+kt_out=$(bash tools/kept_terms.sh 2>&1); kt_rc=$?
+case "$kt_rc" in
+  0) note "kept terms" "pass ($(git ls-files | wc -l) tracked; no line carries one)" ;;
+  3) note "kept terms" "NOT RUN (no terms supplied: PUBLICATION_TERMS, or git config publication.termsFile; CI requires them)" ;;
+  1) note "kept terms" "FAIL"
+     printf '      tracked lines that carry one (path:line:text):\n'
+     printf '%s\n' "$kt_out" | sed 's/^/        /'; fail=1 ;;
+  *) note "kept terms" "FAIL (exit $kt_rc: $kt_out)"; fail=1 ;;
+esac
 
 # Commit messages: the branch's own commits carry no attribution trailer, no session link, no
 # board identifier and no consumer name.
