@@ -89,7 +89,7 @@ defmodule BeamMCP.Boundary.NoCatalogTest do
   # call without parentheses through a runtime module (`m.capabilities`, a deprecated form)
   # compile to the same branch, so the artefact cannot tell them apart -- but every name is
   # listed, and the list is the package's own fields. `capabilities` is not among them.
-  @dotted ~w(__struct__ allowed_origins allowlisted ancestor authorize authorize_body bucket
+  @dotted ~w(__struct__ allow_missing_content_type allowed_origins allowlisted ancestor authorize authorize_body bucket
     catalog classes collector command_class companion connection_timeout coverage description dfnum dispatch
     dispatch_opts edges entries external from id idom input_schema kind kinds label labels level
     macro max_duration_ms mode module_ids name no_beam no_debug_info nodes parent
