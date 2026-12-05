@@ -13,6 +13,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `docs/threat-model.md` has a section, "A quantum adversary". It covers what a quantum computer
+  would break, row by row:
+  - the HTTP transport's key exchange (harvest now, decrypt later);
+  - the server's certificate;
+  - a release's signatures;
+  - a connectome signature a host makes;
+  - the canonical digest.
+
+  Each row says what holds and how far, and cites the test behind it, which the threat-model
+  census holds to the tree. The assurance case and `docs/provenance.md` point to the section.
 - **The connectome surface keeps the declared graph it built.**
   `BeamMCP.Connectome.Surface.read/2` and `call/2` keep the declared graph, its bytes and its
   hash after a build, and answer later reads from it until what it was built from changes: the

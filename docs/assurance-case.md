@@ -30,7 +30,9 @@ then takes the wire vector by vector (oversized bodies, deep nesting, repeated k
 input, header and body disagreement, request smuggling, DNS rebinding, slow clients, floods,
 unsafe deserialization, arguments the schema does not admit, sessions, error leakage, the
 supply chain) and marks each one REFUSED, BOUNDED or DELEGATED, with the test that enforces
-it named by path and by title. A census (`test/beam_mcp/threat_model_test.exs`) fails if the
+it named by path and by title. Its section "A quantum adversary" takes what a quantum computer
+would break (the TLS key exchange, the server's certificate, a release, a connectome signature,
+the canonical digest) row by row, each with the test behind it. A census (`test/beam_mcp/threat_model_test.exs`) fails if the
 page cites a test that does not exist.
 
 ## Trust boundaries

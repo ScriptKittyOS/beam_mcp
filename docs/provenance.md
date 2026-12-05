@@ -308,7 +308,7 @@ What follows from the table:
   the bytes hex.pm serves, are the ones this project asks a consumer to run.
 - **One of them is post-quantum.** RSA, ECDSA and Ed25519 are all forgeable by a
   cryptographically relevant quantum computer, and the first four channels offer no
-  post-quantum signature. The release signature is the independent post-quantum check. Its
+  post-quantum signature (`docs/threat-model.md`, "A quantum adversary"). The release signature is the independent post-quantum check. Its
   ML-DSA-87 signature is made with this project's own key, not hex.pm's, GitHub's or
   Sigstore's ("The release signature" below).
 - **The checksum is the anchor.** The tarball is canonical by construction ("The bytes are canonical
