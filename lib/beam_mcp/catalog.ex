@@ -613,21 +613,33 @@ defmodule BeamMCP.Catalog do
   callback, and a doc reference to it is a broken link rather than a useful one.)
   """
   @spec validate(module()) :: :ok | {:error, String.t()}
-  def validate(catalog) when is_atom(catalog) and not is_nil(catalog) do
+  def validate(catalog), do: validate(catalog, [])
+
+  @doc """
+  Checks that a module is a usable catalog, as `validate/1` does, under `opts`.
+
+  `opts` takes `:pattern_dialect`, `:ecma` (the default) or `:pcre`: how a tool schema's
+  `pattern` is read, as `BeamMCP.Schema.validate/3` reads it. `BeamMCP.Server.new/1` passes
+  its own.
+  """
+  @spec validate(module(), keyword()) :: :ok | {:error, String.t()}
+  def validate(catalog, opts) when is_atom(catalog) and not is_nil(catalog) do
+    dialect = BeamMCP.Schema.dialect!(opts)
+
     with {:module, _} <- Code.ensure_compiled(catalog),
          true <- function_exported?(catalog, :capabilities, 0) do
-      validate_shape(catalog)
+      validate_shape(catalog, dialect)
     else
       _ -> {:error, "#{inspect(catalog)} does not export capabilities/0"}
     end
   end
 
-  def validate(other), do: {:error, "expected a module, got: #{inspect(other)}"}
+  def validate(other, _opts), do: {:error, "expected a module, got: #{inspect(other)}"}
 
-  defp validate_shape(catalog) do
+  defp validate_shape(catalog, dialect) do
     case catalog.capabilities() do
       %{} = caps ->
-        validate_keys(catalog, caps)
+        validate_keys(catalog, caps, dialect)
 
       other ->
         {:error, "#{inspect(catalog)}.capabilities/0 must return a map, got: #{inspect(other)}"}
@@ -636,7 +648,7 @@ defmodule BeamMCP.Catalog do
     e -> {:error, "#{inspect(catalog)}.capabilities/0 raised #{inspect(e.__struct__)}"}
   end
 
-  defp validate_keys(catalog, caps) do
+  defp validate_keys(catalog, caps, dialect) do
     missing = Enum.reject(@required_keys, &Map.has_key?(caps, &1))
 
     cond do
@@ -654,7 +666,7 @@ defmodule BeamMCP.Catalog do
         {:error, "#{inspect(catalog)}.capabilities/0's :prompts must be a list"}
 
       true ->
-        with :ok <- validate_tools(catalog, caps.tools),
+        with :ok <- validate_tools(catalog, caps.tools, dialect),
              :ok <- validate_resources(catalog, caps.resources),
              do: validate_prompts(catalog, caps.prompts)
     end
@@ -662,7 +674,7 @@ defmodule BeamMCP.Catalog do
 
   # The tools list: ToolSpec structs only, each named by an atom no other tool has, each with
   # an input schema enforced in full.
-  defp validate_tools(catalog, tools) do
+  defp validate_tools(catalog, tools, dialect) do
     cond do
       not Enum.all?(tools, &match?(%BeamMCP.ToolSpec{}, &1)) ->
         {:error, "#{inspect(catalog)}.capabilities/0's :tools must all be %BeamMCP.ToolSpec{}"}
@@ -681,7 +693,7 @@ defmodule BeamMCP.Catalog do
          "#{inspect(catalog)}.capabilities/0's :tools names the tool #{inspect(name)} more " <>
            "than once; a call is checked against the first of them"}
 
-      (bad = Enum.find_value(tools, &unenforceable_schema/1)) != nil ->
+      (bad = Enum.find_value(tools, &unenforceable_schema(&1, dialect))) != nil ->
         {:error, "#{inspect(catalog)}.capabilities/0's #{bad}"}
 
       true ->
@@ -706,8 +718,8 @@ defmodule BeamMCP.Catalog do
 
   # A tool's input schema must be one BeamMCP.Schema enforces in full: a keyword it would not
   # enforce is refused here, at startup, by name, never advertised and then ignored.
-  defp unenforceable_schema(%BeamMCP.ToolSpec{name: name, input_schema: schema}) do
-    case BeamMCP.Schema.check_schema(schema) do
+  defp unenforceable_schema(%BeamMCP.ToolSpec{name: name, input_schema: schema}, dialect) do
+    case BeamMCP.Schema.check_schema(schema, pattern_dialect: dialect) do
       :ok -> nil
       {:error, reason} -> "tool #{name}: #{reason}"
     end

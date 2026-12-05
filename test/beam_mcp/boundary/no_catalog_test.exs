@@ -89,16 +89,16 @@ defmodule BeamMCP.Boundary.NoCatalogTest do
   # call without parentheses through a runtime module (`m.capabilities`, a deprecated form)
   # compile to the same branch, so the artefact cannot tell them apart -- but every name is
   # listed, and the list is the package's own fields. `capabilities` is not among them.
-  @dotted ~w(__struct__ allow_missing_content_type allowed_origins allowlisted ancestor authorize authorize_body bucket
-    catalog classes collector command_class companion connection_timeout coverage description dfnum dispatch
-    dispatch_opts edges entries external from id idom input_schema kind kinds label labels level
-    macro max_duration_ms mode module_ids name no_beam no_debug_info nodes parent
-    provenance read_timeout schema_version semi server server_name server_opts session shutdown? sign sources
-    supported_versions to tools tools_cache_scope tools_ttl_ms ungrouped ungrouped_calls
-    unreadable unresolved weight window
-    annotations icons mime_type page_size resources resources_cache_scope resources_ttl_ms
-    size title uri uri_template arguments prompts prompts_cache_scope prompts_ttl_ms required
-    cache definition items key key_fun)a
+  @dotted ~w(__struct__ allow_missing_content_type allowed_origins allowlisted ancestor
+    annotations arguments at authorize authorize_body behind bucket cache catalog classes
+    collector command_class companion connection_timeout coverage definition description dfnum
+    dispatch dispatch_opts edges entries external from groups icons id idom input_schema items key
+    key_fun kind kinds label labels level macro max_duration_ms mime_type mode module_ids name
+    names no_beam no_debug_info nodes open page_size parent pattern_dialect prompts
+    prompts_cache_scope prompts_ttl_ms provenance read_timeout refs repeat required resources
+    resources_cache_scope resources_ttl_ms rest schema_version semi server server_name server_opts
+    session shutdown? sign size sources supported_versions title to tools tools_cache_scope
+    tools_ttl_ms ungrouped ungrouped_calls unreadable unresolved uri uri_template weight window)a
 
   test "the catalog is called through three callees: capabilities/0 at five sites, read_resource/1 at one, get_prompt/2 at one" do
     # From the artefact: every call whose module is only known at runtime and whose function
@@ -117,7 +117,7 @@ defmodule BeamMCP.Boundary.NoCatalogTest do
              {{BeamMCP.Catalog, :entries, 1}, :capabilities, 0},
              {{BeamMCP.Catalog, :prompts, 1}, :capabilities, 0},
              {{BeamMCP.Catalog, :tools, 1}, :capabilities, 0},
-             {{BeamMCP.Catalog, :validate_shape, 1}, :capabilities, 0},
+             {{BeamMCP.Catalog, :validate_shape, 2}, :capabilities, 0},
              # The signer seam (033): the one call through a host-supplied signer module,
              # `sign/2` over the canonical bytes, pinned by the no-signature census.
              {{BeamMCP.Connectome.Canonical, :signature, 3}, :sign, 2},

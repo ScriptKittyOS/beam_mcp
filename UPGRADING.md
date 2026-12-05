@@ -19,9 +19,10 @@ minor adds and deprecates; a patch fixes. Pin `~> 1.0`.
 
 ## From `1.0.2` to `1.1.0`: the OTP 28 floor
 
-No line of `docs/public-api.txt` changes, and the pin stays `~> 1.0`. A support floor moves at a
-minor (`docs/api-stability.md`, "Support floors"). Each row has its entry in `CHANGELOG.md` under
-`1.1.0`.
+Two lines are added to `docs/public-api.txt` (`BeamMCP.Schema.validate/3` and
+`BeamMCP.Catalog.validate/2`), none changes, and the pin stays `~> 1.0`. A support floor moves at
+a minor (`docs/api-stability.md`, "Support floors"). Each row has its entry in `CHANGELOG.md`
+under `1.1.0`.
 
 | who | what changes | what to do |
 | --- | --- | --- |
@@ -29,6 +30,9 @@ minor (`docs/api-stability.md`, "Support floors"). Each row has its entry in `CH
 | a client that sends more than 16,384 values (each value one, each key one more) to a method other than `tools/call`, or to a tool the catalog does not list; or a `tools/call` carrying more values than its tool's `inputSchema` admits | `-32600` before the body is decoded, with the request's id, where it got the method's answer, `-32601`, or the tool's schema refusal | nothing for an honest client of a host whose tools declare what they take; a host whose tool takes more than its schema says widens the schema (`maxItems`, `maxProperties`) |
 | a host that runs a server module above the core serving tools its `:catalog` option does not list | a call to such a tool may carry 16,384 values | list the tool in the catalog the transport is given |
 | an HTTP client that sends a POST with no `Content-Type` | `415` / `-32600` before the body is read, where `1.0.2` served it. The TypeScript and Python SDKs, the Inspector and the conformance suite all send `application/json` | send `Content-Type: application/json`; or, for a client you cannot change, pass `allow_missing_content_type: true` to `BeamMCP.Transport.HTTP` |
+| a host whose tool schema has a `pattern` that ECMA-262 does not read (an atomic group, a possessive quantifier, `\Q`, inline options such as `(?i)`, `\A`, `\z`, `\h`, `\x{...}`, a POSIX class, a verb, a recursion, `\X`) | `BeamMCP.Server.new/1` refuses the catalog, naming the construct and the character it stands at: the stdio transport does not start, and the HTTP transport answers every request `500` / `-32603` and logs the reason. A few patterns ECMA-262 reads are refused the same way, where the runtime would read them otherwise (a back-reference into a repeated group or a lookbehind, an unbounded lookbehind, a count above 65,535) | write it as ECMA-262 reads it, which is how a client's validator reads it; or pass `pattern_dialect: :pcre` to `BeamMCP.Server.new/1` (a transport hands it on) to read every pattern as `1.0.2` did |
+| a client whose string holds the no-break space, U+2028, U+FEFF or another space ECMA-262 counts, against a pattern such as `^\S+$`; or a carriage return, U+2028 or U+2029 against a `.` | refused, as the client's own validator refuses it, where `1.0.2` admitted it | nothing for an honest client; a host that needs the old reading passes `pattern_dialect: :pcre` |
+| a host that calls `BeamMCP.Schema.validate/2` or `BeamMCP.Catalog.validate/1` itself | both read a pattern as ECMA-262 reads it | call `validate/3` or `validate/2` with `pattern_dialect: :pcre` for the old reading |
 | a stdio host with a filter or audit proxy in front that reads lines | nothing by default; `legacy_framing: false` is new | pass `legacy_framing: false` to `BeamMCP.Transport.Stdio.run/1`, and the filter sees every request served. The default turns to `false` at 2.0; a host whose client sends `Content-Length` frames passes `true` before then |
 
 ## From `1.0.1` to `1.0.2`: a patch whose fixes change some answers

@@ -30,26 +30,56 @@ defmodule BeamMCP.Schema do
   `deprecated`, `$schema`, `$id`, `$comment`, and any key beginning `x-` (`x-mcp-header`
   among them).
 
-  Two readings are stricter than JSON Schema's, so that a host never receives what its own
-  types would not expect, and are stated here rather than discovered. `integer` means a number
+  One reading is stricter than JSON Schema's, so that a host never receives what its own
+  types would not expect, and is stated here rather than discovered. `integer` means a number
   sent without a fraction or exponent: `1.0` is a `number` and not an `integer` (JSON Schema
-  counts it an integer). `pattern` is compiled by the BEAM's PCRE, not by an ECMA-262 engine.
-  Three things read as ECMA-262 reads them: `\\d` and `\\w` are ASCII, and `$` matches only at
-  the end, never before a trailing newline. Two do not, and both make a pattern admit what a
-  client's own validator refuses (measured on OTP 28). `\\s` is the six ASCII
-  white-space characters and no other, so `\\S`, and an allowlist such as `^\\S+$`, also
-  matches the no-break space, U+2028, U+2029, U+FEFF and every other space ECMA-262 counts
-  as white space. And `.` matches every character but a line feed, where ECMA-262's also
-  stops at a carriage return, U+2028 and U+2029. Until 1.0.2 this paragraph called the
-  classes ECMA-262's. A host writes an allowlist as the characters it admits
-  (`^[A-Za-z0-9_.-]+$`), not as what it leaves out; other constructs the two read differently
-  are the host's to avoid. `\\w`, `\\b` and the POSIX letter classes (`[[:alpha:]]` and the
-  like) are ASCII too (PCRE2, from OTP 28; on OTP 27, which this package no longer runs on,
-  they also matched the Latin-1 letters).
+  counts it an integer).
   `enum`, `const` and `uniqueItems` compare as JSON does: `1` and `1.0` are the same value.
   The value a tool receives is the client's, not the schema's: under `enum: [1, 2]` a client
   that sends `1.0` is admitted and the tool is handed `1.0`, a float. A host that needs an
   integer says so, `type: integer` beside the `enum`, and `1.0` is then refused.
+
+  ## How a pattern is read
+
+  As ECMA-262 reads it, with the `u` flag: what JSON Schema says a pattern is, and how a
+  client's own validator compiles it (`new RegExp(pattern, "u")`). The pattern is parsed by
+  ECMA-262's grammar and written out for the runtime's regular-expression library (PCRE2),
+  every class as the code points it holds, so that the library answers what an ECMA-262
+  engine answers. `\\s` is ECMA-262's white space (tab, line feed, vertical tab, form feed,
+  carriage return, space, U+FEFF, U+2028, U+2029 and every space separator), and `\\S` and
+  `[^\\s]` everything else; `.` is every character but the four line terminators; `\\d`,
+  `\\w` and `\\b` are ASCII; `$` matches only at the end. `\\uXXXX`, `\\u{...}`, a surrogate
+  pair written as two escapes, `[]` (nothing) and `[^]` (anything) are read. `\\p{...}` takes
+  the names ECMA-262 takes (`\\p{L}`, `\\p{gc=Lu}`, `\\p{Script=Greek}`,
+  `\\p{Script_Extensions=Latn}`, `\\p{Alphabetic}` and the other binary properties), and
+  its members are those of the runtime's Unicode tables: on OTP 28.5.0.9 Unicode 17's, as
+  node 22's; OTP 29.1's library has Unicode 16's, so there a character Unicode 17 assigned
+  is not in `\\p{L}`, and a script it added cannot be named. A client's engine reads its own
+  Unicode version too. Checked against node 22's `RegExp` on OTP 28 and 29: 3,000 generated
+  patterns against 100 strings each, the 80 distinct patterns of a public catalog of 9,971
+  MCP tools against 55 strings each, and 201 cases at the edges of the grammar against 50,
+  with no answer different.
+
+  A pattern ECMA-262 does not read is refused when the catalog is loaded, naming what it
+  holds and the character it stands at: an atomic group, a possessive quantifier, `\\Q`,
+  inline options, a backtracking verb, a recursion, `\\X`, `\\A`, `\\z`, `\\h`, `\\x{...}`,
+  a POSIX class, `\\pL` without braces, and every other construct of PCRE's that ECMA-262 has
+  not. So is a pattern ECMA-262 reads that the library would read otherwise, or cannot read
+  (each measured against node): a back-reference to a group inside a repeated atom
+  (ECMA-262 clears the group at each repetition), inside a lookbehind (ECMA-262 matches a
+  lookbehind right to left), or inside the group it names; a lookbehind of unbounded length;
+  a count above 65,535; `\\p{Bidi_Mirrored}`, `\\p{scx=Common}` and `\\p{scx=Inherited}`,
+  whose sets the library has otherwise, and `\\p{Changes_When_NFKC_Casefolded}`, which it
+  has not. A back-reference to a group that has not matched matches the empty string, as in
+  ECMA-262.
+
+  `pattern_dialect: :pcre` (an option of `BeamMCP.Server.new/1`, of `validate/3` and of
+  `BeamMCP.Catalog.validate/2`) reads a pattern as 1.0.2 did: compiled by the library as
+  written, with `:unicode` and `:dollar_endonly`. Under it `\\d`, `\\w`, `\\b` and `$`
+  read as ECMA-262 reads them, but `\\s` is the six ASCII white-space characters, so
+  `^\\S+$` also matches the no-break space, U+2028, U+FEFF and every other space ECMA-262
+  counts, and `.` matches every character but a line feed; `\\uXXXX`, `\\u{...}`, `[]` and
+  `[^]` are refused, and every construct of PCRE's is read.
 
   ## What a check costs
 
@@ -103,16 +133,19 @@ defmodule BeamMCP.Schema do
   Past any of the first four the check is stopped and the call refused with `... could not
   be matched against the required pattern in the work its length allows`; past the frames,
   with `... could not be matched against the required pattern in the memory a check may
-  hold`. A host whose pattern needs more anchors it, makes its repeated group possessive
-  (`*+`), or bounds the string with `maxLength`, which is read first.
+  hold`. A host whose pattern needs more anchors it, writes a class where its repeated group
+  is one (`[ab]*` for `(?:a|b)*`), or bounds the string with `maxLength`, which is read
+  first; under `pattern_dialect: :pcre` it may also make the group possessive (`*+`), which
+  ECMA-262 has not. Every bound reads what the library is given: under the default, the
+  pattern as written out.
 
   A short string is matched as one try from the start of the string, behind a prefix that
   reads up to where the pattern would have begun: it answers as the pattern does (measured),
   and its work is one count where each position of the string had its own.
 
-  Three kinds of pattern cannot be run as one try: one holding a backtracking verb
-  (`(*PRUNE)` and the like), one that recurses into the whole of itself (`(?R)`), and one
-  that does not compile inside a group (an unclosed `\\Q`, or a `#` comment under `(?x)`
+  Under `pattern_dialect: :pcre`, three kinds of pattern cannot be run as one try: one
+  holding a backtracking verb (`(*PRUNE)` and the like), one that recurses into the whole of
+  itself (`(?R)`), and one that does not compile inside a group (an unclosed `\\Q`, or a `#` comment under `(?x)`
   that runs to the end). None is ECMA-262, which is what JSON Schema says a pattern is.
   Whether a pattern holds a verb or such a recursion is the library's own reading, not a
   reading of the text: `\\(*`, `[(*]`, `[(*-9]` and an escaped backslash before `g<0>`
@@ -124,8 +157,9 @@ defmodule BeamMCP.Schema do
   processes where a short string against any other pattern takes one.
 
   Every match runs in a process of its own, which the caller watches and is not linked to.
-  The runtime's library can end the process it runs in, past any `try`: a match that has
-  given its time slice back and then meets a heap limit the pattern names
+  Under `pattern_dialect: :pcre` the runtime's library can end the process it runs in, past
+  any `try` (under the default, neither kind of pattern below can be written): a match that
+  has given its time slice back and then meets a heap limit the pattern names
   (`(*LIMIT_HEAP=...)`), or a recursion that comes back to where it began (`(?R)`, `(?1)`),
   is raised as `internal_error`, which the runtime hands to no handler (read in the
   runtime's source for OTP 28 and 29, and measured on both). Such a check is refused
@@ -140,14 +174,17 @@ defmodule BeamMCP.Schema do
   advertises is therefore always one it enforces in full.
   """
 
+  alias BeamMCP.Schema.ECMA
+
   @type result :: :ok | {:error, String.t()}
 
   # PCRE, brought as near ECMA-262 as its options go: `:unicode` without `:ucp` keeps `\d` and
-  # `\w` ASCII, and `:dollar_endonly` keeps
-  # `$` from matching before a trailing newline. No option gives ECMA-262's `\s` or `.`:
-  # `:ucp` would make `\s` Unicode's White_Space (which has U+0085 and lacks U+FEFF) and take
-  # `\d` and `\w` with it, and the newline options stop `.` at too little or too much. The
-  # moduledoc states both differences; a test pins them.
+  # `\w` ASCII, and `:dollar_endonly` keeps `$` from matching before a trailing newline. No
+  # option gives ECMA-262's `\s` or `.`: `:ucp` would make `\s` Unicode's White_Space (which
+  # has U+0085 and lacks U+FEFF) and take `\d` and `\w` with it, and the newline options stop
+  # `.` at too little or too much. So the default does not use the library's: it writes every
+  # class out as its code points (BeamMCP.Schema.ECMA), and `:pcre` keeps the difference,
+  # which the moduledoc states and a test pins.
   @pattern_options [:unicode, :dollar_endonly]
 
   # Where a call keeps what its pattern checks have spent (see "what a pattern check may cost").
@@ -176,26 +213,59 @@ defmodule BeamMCP.Schema do
   error too: nothing is dispatched against a schema this module cannot enforce in full.
   """
   @spec validate(map(), map()) :: result()
-  def validate(arguments, schema) when is_map(arguments) and is_map(schema) do
-    with :ok <- check_schema(schema) do
+  def validate(arguments, schema), do: validate(arguments, schema, [])
+
+  @doc """
+  Validates `arguments` against `schema`, as `validate/2` does, under `opts`.
+
+  `opts` takes `:pattern_dialect`: `:ecma` (the default) reads a `pattern` as ECMA-262 reads
+  it, which is what JSON Schema says a pattern is; `:pcre` reads it as 1.0.2 did, by the
+  runtime's PCRE. Anything else raises `ArgumentError`. See "How a pattern is read" above.
+  """
+  @spec validate(map(), map(), keyword()) :: result()
+  def validate(arguments, schema, opts) when is_map(arguments) and is_map(schema) do
+    dialect = dialect!(opts)
+
+    with :ok <- check_schema_at(schema, "the schema", dialect) do
       outer = Process.put(@clock, {0, 0, 0})
 
       try do
-        check(arguments, compile_patterns(schema), [])
+        check(arguments, compile_patterns(schema, dialect), [])
       after
         if outer, do: Process.put(@clock, outer), else: Process.delete(@clock)
       end
     end
   end
 
-  def validate(_arguments, _schema), do: {:error, "arguments must be an object"}
+  def validate(_arguments, _schema, opts) do
+    dialect!(opts)
+    {:error, "arguments must be an object"}
+  end
+
+  @dialects [:ecma, :pcre]
+
+  @doc false
+  # The `:pattern_dialect` of `opts`, `:ecma` when there is none. Anything else raises: it
+  # is the host's option, and a typo read as the default would change what every pattern
+  # admits without a word.
+  @spec dialect!(keyword()) :: :ecma | :pcre
+  def dialect!(opts) when is_list(opts) do
+    case Keyword.get(opts, :pattern_dialect, :ecma) do
+      dialect when dialect in @dialects ->
+        dialect
+
+      other ->
+        raise ArgumentError,
+              "pattern_dialect must be :ecma or :pcre, got: #{inspect(other)}"
+    end
+  end
 
   @doc false
   # The schema itself: every keyword enforced or an annotation, every value well-formed. Read
   # by `BeamMCP.Catalog.validate/1` at startup, and by `validate/2` on every call, so a
   # catalog whose answer changes after startup cannot advertise what is not enforced either.
-  @spec check_schema(term()) :: result()
-  def check_schema(schema), do: check_schema(schema, "the schema")
+  @spec check_schema(term(), keyword()) :: result()
+  def check_schema(schema, opts \\ []), do: check_schema_at(schema, "the schema", dialect!(opts))
 
   @doc false
   # The most values an instance of `schema` can carry, counted as `BeamMCP.JSON` counts a body
@@ -317,19 +387,19 @@ defmodule BeamMCP.Schema do
   defp times(a, b), do: a * b
 
   # Sorted, as `check_properties/3` is: the first defect named is part of a -32603's text.
-  defp check_schema(schema, where) when is_map(schema) and not is_struct(schema) do
+  defp check_schema_at(schema, where, dialect) when is_map(schema) and not is_struct(schema) do
     Enum.reduce_while(Enum.sort(schema), :ok, fn {key, value}, :ok ->
-      continue_or_halt(check_keyword(key, value, where))
+      continue_or_halt(check_keyword(key, value, where, dialect))
     end)
   end
 
-  defp check_schema(_schema, where), do: {:error, "#{where} must be a JSON object"}
+  defp check_schema_at(_schema, where, _dialect), do: {:error, "#{where} must be a JSON object"}
 
-  defp check_keyword(key, _value, _where) when key in @annotations, do: :ok
+  defp check_keyword(key, _value, _where, _dialect) when key in @annotations, do: :ok
 
-  defp check_keyword("x-" <> _, _value, _where), do: :ok
+  defp check_keyword("x-" <> _, _value, _where, _dialect), do: :ok
 
-  defp check_keyword("type", type, where) do
+  defp check_keyword("type", type, where, _dialect) do
     types = List.wrap(type)
 
     if types != [] and proper_list?(types) and Enum.all?(types, &(&1 in @types)),
@@ -339,13 +409,13 @@ defmodule BeamMCP.Schema do
 
   # The values a refusal displays and a comparison reads: JSON values only, so neither can
   # raise on a host's term (a tuple in an enum has no JSON text).
-  defp check_keyword("enum", values, where) do
+  defp check_keyword("enum", values, where, _dialect) do
     if is_list(values) and json_value?(values),
       do: :ok,
       else: {:error, "#{where}: enum must be a list of JSON values"}
   end
 
-  defp check_keyword("const", value, where) do
+  defp check_keyword("const", value, where, _dialect) do
     if json_value?(value), do: :ok, else: {:error, "#{where}: const must be a JSON value"}
   end
 
@@ -356,7 +426,7 @@ defmodule BeamMCP.Schema do
   # atom key of the arguments the host receives, and a map whose `:__struct__` key a caller
   # fills is the shape of a forged struct: the class of hex.pm's CVE-2026-129514, where such
   # maps reached code that trusted their struct-ness. No legitimate schema needs the name.
-  defp check_keyword("properties", properties, where)
+  defp check_keyword("properties", properties, where, dialect)
        when is_map(properties) and not is_struct(properties) do
     Enum.reduce_while(Enum.sort(properties), :ok, fn
       {"__struct__", _sub}, :ok ->
@@ -365,43 +435,63 @@ defmodule BeamMCP.Schema do
           "#{where}: property name \"__struct__\" is refused: the arguments would carry the key that marks a struct"}}
 
       {name, sub}, :ok when is_binary(name) ->
-        continue_or_halt(check_schema(sub, "#{where}, property #{name}"))
+        continue_or_halt(check_schema_at(sub, "#{where}, property #{name}", dialect))
 
       {name, _sub}, :ok ->
         {:halt, {:error, "#{where}: a property name is #{kind_of(name)}, not a string"}}
     end)
   end
 
-  defp check_keyword("properties", _, where),
+  defp check_keyword("properties", _, where, _dialect),
     do: {:error, "#{where}: properties must be an object"}
 
-  defp check_keyword("required", required, where) do
+  defp check_keyword("required", required, where, _dialect) do
     if proper_list?(required) and Enum.all?(required, &is_binary/1),
       do: :ok,
       else: {:error, "#{where}: required must be a list of property names"}
   end
 
-  defp check_keyword("additionalProperties", value, _where) when is_boolean(value), do: :ok
+  defp check_keyword("additionalProperties", value, _where, _dialect) when is_boolean(value),
+    do: :ok
 
-  defp check_keyword("additionalProperties", value, where),
-    do: check_schema(value, "#{where}, additionalProperties")
+  defp check_keyword("additionalProperties", value, where, dialect),
+    do: check_schema_at(value, "#{where}, additionalProperties", dialect)
 
-  defp check_keyword("items", value, where), do: check_schema(value, "#{where}, items")
+  defp check_keyword("items", value, where, dialect),
+    do: check_schema_at(value, "#{where}, items", dialect)
 
-  defp check_keyword("uniqueItems", value, where) do
+  defp check_keyword("uniqueItems", value, where, _dialect) do
     if is_boolean(value), do: :ok, else: {:error, "#{where}: uniqueItems must be a boolean"}
   end
 
-  defp check_keyword("pattern", pattern, where) when is_binary(pattern) do
+  defp check_keyword("pattern", pattern, where, :pcre) when is_binary(pattern) do
     case Regex.compile(pattern, @pattern_options) do
       {:ok, _} -> :ok
       {:error, _} -> {:error, "#{where}: pattern is not a valid regular expression"}
     end
   end
 
-  defp check_keyword("pattern", _, where), do: {:error, "#{where}: pattern must be a string"}
+  # ECMA-262's reading: the pattern is parsed by ECMA-262's grammar and written out for the
+  # library (`BeamMCP.Schema.ECMA`), and what is written out must compile. A pattern either
+  # step refuses is refused by name, so a host learns at startup what it wrote and why.
+  defp check_keyword("pattern", pattern, where, :ecma) when is_binary(pattern) do
+    with {:ok, source} <- ECMA.translate(pattern),
+         {:ok, _} <- Regex.compile(source, @pattern_options) do
+      :ok
+    else
+      {:error, {reason, _at}} ->
+        {:error,
+         "#{where}: pattern cannot be compiled by this runtime's regular-expression library: #{reason}"}
 
-  defp check_keyword(key, value, where)
+      {:error, reason} ->
+        {:error, "#{where}: pattern is not read as ECMA-262 reads it: #{reason}"}
+    end
+  end
+
+  defp check_keyword("pattern", _, where, _dialect),
+    do: {:error, "#{where}: pattern must be a string"}
+
+  defp check_keyword(key, value, where, _dialect)
        when key in [
               "minProperties",
               "maxProperties",
@@ -415,15 +505,15 @@ defmodule BeamMCP.Schema do
       else: {:error, "#{where}: #{key} must be a non-negative integer"}
   end
 
-  defp check_keyword(key, value, where)
+  defp check_keyword(key, value, where, _dialect)
        when key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] do
     if is_number(value), do: :ok, else: {:error, "#{where}: #{key} must be a number"}
   end
 
-  defp check_keyword(key, _value, where) when is_binary(key),
+  defp check_keyword(key, _value, where, _dialect) when is_binary(key),
     do: {:error, "#{where} uses #{key}, which this server does not enforce"}
 
-  defp check_keyword(key, _value, where),
+  defp check_keyword(key, _value, where, _dialect),
     do: {:error, "#{where} has a key that is #{kind_of(key)}, not a string: not a JSON keyword"}
 
   # What a key is, not the key: this text is the host's at startup, and a client's when a
@@ -457,11 +547,11 @@ defmodule BeamMCP.Schema do
   # already checked, so every pattern compiles. The host's `enum` and `const` are put in
   # their comparable form here too, once per call: built at each comparison, an `enum` of E
   # entries under `items` cost E forms for every item of the client's array.
-  defp compile_patterns(schema) do
+  defp compile_patterns(schema, dialect) do
     Map.new(schema, fn
       {"pattern", pattern} ->
-        {"pattern",
-         {Regex.compile!(pattern, @pattern_options), one_try(pattern), longest(pattern)}}
+        source = source(pattern, dialect)
+        {"pattern", {Regex.compile!(source, @pattern_options), one_try(source), longest(source)}}
 
       {"enum", allowed} ->
         {"enum", {allowed, MapSet.new(allowed, &json_form/1)}}
@@ -470,20 +560,30 @@ defmodule BeamMCP.Schema do
         {"const", {expected, json_form(expected)}}
 
       {"properties", properties} ->
-        {"properties", Map.new(properties, &compile_property/1)}
+        {"properties", Map.new(properties, &compile_property(&1, dialect))}
 
       {"additionalProperties", %{} = sub} ->
-        {"additionalProperties", compile_patterns(sub)}
+        {"additionalProperties", compile_patterns(sub, dialect)}
 
       {"items", sub} ->
-        {"items", compile_patterns(sub)}
+        {"items", compile_patterns(sub, dialect)}
 
       other ->
         other
     end)
   end
 
-  defp compile_property({name, sub}), do: {name, compile_patterns(sub)}
+  defp compile_property({name, sub}, dialect), do: {name, compile_patterns(sub, dialect)}
+
+  # What the library is given: the pattern as written under `:pcre`, and under `:ecma` the
+  # pattern as ECMA-262 reads it, written out (the schema was checked, so it translates).
+  # Every bound below reads what the library is given.
+  defp source(pattern, :pcre), do: pattern
+
+  defp source(pattern, :ecma) do
+    {:ok, source} = ECMA.translate(pattern)
+    source
+  end
 
   # The value against the schema. `path` is the property path so far, innermost last.
   #

@@ -20,6 +20,7 @@ BeamMCP.Catalog function resources/1
 BeamMCP.Catalog function templates/1
 BeamMCP.Catalog function tools/1
 BeamMCP.Catalog function validate/1
+BeamMCP.Catalog function validate/2 since=Unreleased
 BeamMCP.Catalog type contents/0
 BeamMCP.Catalog type rendered/0
 BeamMCP.Catalog type t/0
@@ -126,6 +127,7 @@ BeamMCP.PromptSpec type t/0
 BeamMCP.ResourceSpec type t/0
 BeamMCP.ResourceTemplateSpec type t/0
 BeamMCP.Schema function validate/2
+BeamMCP.Schema function validate/3 since=Unreleased
 BeamMCP.Schema type result/0
 BeamMCP.Server callback handle_message/2 since=0.9.0
 BeamMCP.Server callback new/1 since=0.9.0
