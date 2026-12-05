@@ -66,6 +66,12 @@ jobs:
       - run: MIX_ENV=test mix compile
       - name: the hunt's own probe (offline)
         run: bash tools/probe_flake_hunt.sh
+      # The heap a body at the size cap needs on this runner, per shape, RUNS times: the suite
+      # asserts 64 MiB, and one run in tens has passed it on a hosted runner where a workstation
+      # never needs more than 44.
+      - name: the heap a body at the size cap needs, on this runner
+        if: ${{ !cancelled() }}
+        run: MIX_ENV=test mix run --no-start tools/heap_probe.exs "$RUNS"
       - name: the suite, RUNS times, the runner's schedulers
         run: ./tools/flake_hunt.sh "$RUNS" "$RUNNER_TEMP/hunt/default"
       - name: the suite, RUNS times, two schedulers
