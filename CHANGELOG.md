@@ -41,6 +41,13 @@ All notable changes to this project are documented here. The format follows
   to build too. A host that kept its own graph, as the 1.0.2 moduledoc showed, can keep doing
   so or drop it.
 
+- **The gate reads what each pinned action runs.** `tools/action_images.exs` reads every
+  action a workflow uses at its pinned commit, follows a composite action into its steps, and
+  fails on an action not pinned by a commit or one that runs a container named by tag. One is
+  named as an exception, the Scorecard action, whose image the Scorecard results API accepts
+  only by tag (upstream issue ossf/scorecard-action#1676). It runs on the gate's head leg, after
+  an offline self-test that a governance test also runs.
+
 - **`tools/release_signature.exs verify` checks a revocation list.** Each run fetches the
   signed list of revoked release keys from this repository's `release-key-revocations` branch
   and refuses a release that verified under a revoked key. A list that cannot be fetched or
