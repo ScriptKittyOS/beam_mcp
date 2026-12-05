@@ -263,8 +263,15 @@ defmodule BeamMCP.CatalogTemplateTest do
   # ---- what an answer costs ---------------------------------------------------------------
 
   # Each of these cost seconds on 1.0.1 at these sizes (37 s for the first at 600 KB; the
-  # second and third reached the regex library's step limit at 4.4 s from 8 KB up). The bound
-  # is two seconds on a loaded machine; a walk of the uri is tens of milliseconds.
+  # second and third reached the regex library's step limit at 4.4 s from 8 KB up). The cost
+  # is counted in reductions, the scheduler's own measure of work, which does not depend on the
+  # machine: a two-second wall-clock bound here failed twice on hosted runners (2,005 and
+  # 2,030 ms) for a walk that takes 324 ms on a workstation. Measured on OTP 28.5.0.9: every
+  # template's reductions double when the uri doubles, at 1 to 65 a byte, and are the same
+  # count on a quiet machine and on one core shared with three busy loops. A walk that costs the
+  # square of the uri would cost four times as much at twice the size. Nothing here is timed:
+  # the waits are long enough that only a hang ends them.
+  @tag timeout: 600_000
   test "a uri is walked once: variables that share a segment do not cost its square" do
     for {template, unit, lead} <- [
           {"x://{a}-{b}/end", "a-", ""},
@@ -274,15 +281,35 @@ defmodule BeamMCP.CatalogTemplateTest do
           {"x://{a}{b}{c}{d}/end", "ab", ""}
         ] do
       [scheme, _] = String.split(template, "://", parts: 2)
-      uri = scheme <> "://" <> lead <> String.duplicate(unit, 300_000) <> "/nope"
+      uri = fn copies -> scheme <> "://" <> lead <> String.duplicate(unit, copies) <> "/nope" end
 
-      {micros, answer} = :timer.tc(fn -> Catalog.template_matches?(template, uri) end)
-
-      assert micros < 2_000_000,
-             "#{template}: #{div(micros, 1000)} ms for a #{byte_size(uri)}-byte uri"
+      {small, answer} = walk(template, uri.(75_000))
+      {large, ^answer} = walk(template, uri.(150_000))
+      bytes = byte_size(uri.(150_000))
 
       assert is_boolean(answer)
+
+      assert large < 2.5 * small,
+             "#{template}: #{small} reductions at 75,000 copies, #{large} at 150,000"
+
+      assert large < 100 * bytes,
+             "#{template}: #{large} reductions for a #{bytes}-byte uri, #{div(large, bytes)} a byte"
     end
+  end
+
+  # The reductions one call to the walk costs, counted in a process of its own.
+  defp walk(template, uri) do
+    parent = self()
+
+    spawn_link(fn ->
+      {:reductions, before} = Process.info(self(), :reductions)
+      answer = Catalog.template_matches?(template, uri)
+      {:reductions, later} = Process.info(self(), :reductions)
+      send(parent, {:walked, later - before, answer})
+    end)
+
+    assert_receive {:walked, spent, answer}, 300_000
+    {spent, answer}
   end
 
   test "twice the uri costs about twice, not four times" do
