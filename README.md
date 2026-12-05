@@ -426,17 +426,28 @@ the connection is clean, and an ordinary response is possible.
   flight is connections times streams, not connections. Setting it (the two numbers above,
   `max_concurrent_streams`, or HTTP/2 off) is the host's capacity decision, and a number this
   package picked for you would be one it cannot keep.
-- It is not a ceiling on bytes read. What the **server** reads before refusing is the cap
-  itself over HTTP/1: a declared 32 MiB body is refused after `read_body/2` returns a partial of exactly
-  **1,048,576 bytes**, constant across six socket-buffer settings and four runs. Over HTTP/2
-  the read is the cap plus the piece that crosses it, and a piece is whatever the adapter had
-  queued for the stream, merged into one: it is not one frame. Measured on `Bandit` 1.15.0
-  with its default settings, the read went up to 425,984 bytes past the cap (100 runs, five
-  ways of sending). What the adapter queues for a stream is bounded by the stream's receive
-  window, which it refills to 1 MiB, or to `initial_window_size` if you set that higher: under
-  a 16 MiB window one read took 14,680,064 bytes past the cap before the `413`. Until 1.0.2
-  this page said "at most 16 KiB", which was the frame size and not what was measured. A host
-  that raises the window raises what one stream can make the server hold. How much the
+- It is not a ceiling on bytes read. From 1.1.0 a body whose `content-length` is over the cap
+  is refused `413` before any of it is read, on both protocols, after every other check
+  (measured on `Bandit` 1.15.0: nothing read, over HTTP/1 and over HTTP/2 under windows of
+  65,535, 2 MiB and 16 MiB, where 1.0.2 read up to the window). Over HTTP/1 every body declares
+  its length (`transfer-encoding` is refused `411`), so that is every body over the cap; the
+  read itself stops at the cap, and before 1.1.0 a declared 32 MiB body was refused after
+  `read_body/2` returned a partial of exactly **1,048,576 bytes**,
+  constant across six socket-buffer settings and four runs. Over HTTP/2 a body may declare no length, or a false
+  one, and then the read is the cap plus the piece that crosses it, and a piece is whatever the
+  adapter had queued for the stream, merged into one: it is not one frame. Measured on
+  `Bandit` 1.15.0 with its default settings, the read went up to 425,984 bytes past the cap
+  (100 runs, five ways of sending). What the adapter queues for a stream is bounded by the
+  stream's receive window, which it refills to 1 MiB, or to `initial_window_size` if you set
+  that higher: under a 16 MiB window one read took 14,680,064 bytes past the cap before the
+  `413`. Until 1.0.2 this page said "at most 16 KiB", which was the frame size and not what
+  was measured. A host that raises the window raises what one stream that declares no length,
+  or a false one, can make the server hold. A refusal before the read closes the connection, as
+  every such refusal does, so an HTTP/1 client that sends its whole body at once may find the
+  connection closed before it reads the `413` (measured, 20 runs each on `Bandit` 1.15.0: a
+  2 MiB body 12 times, where 1.0.2 answered it every time; a 16 MiB body 13 times, 14 on 1.0.2;
+  a `415` for comparison 8 times, 11 on 1.0.2). A client that waits before sending its body is
+  answered `413` at once, where 1.0.2 waited for it until `:read_timeout` and answered `408`. How much the
   **client** got onto the wire by then is a different quantity and not a property of this
   package: the same 24 measurements put it between 1.125 MiB and 7.438 MiB, varying run to run
   at one fixed buffer size, so there is no number to design against there, only the

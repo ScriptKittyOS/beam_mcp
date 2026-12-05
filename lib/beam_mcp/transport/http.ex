@@ -563,10 +563,10 @@ if Code.ensure_loaded?(Plug) do
     # `else` answering one, and the line just below that closes one. Read where each of the
     # rest lands; do not count them.
     #
-    # TWELVE refusal sites are at or before the body read: the Origin 400 (not UTF-8) and
-    # 403, the 405, the 411, the two 415s (a content coding, a media type), `authorize/1`'s
-    # 500, its 403 and its contract-violation 403, and `read_body_bounded/2`'s own 400, 413
-    # and 408. When this was derived there were seven,
+    # THIRTEEN refusal sites are at or before the body read: the Origin 400 (not UTF-8) and
+    # 403, the 405, the 411, the 413 for a declared length over the cap (1.1.0), the two 415s
+    # (a content coding, a media type), `authorize/1`'s 500, its 403 and its
+    # contract-violation 403, and `read_body_bounded/2`'s own 400, 413 and 408. When this was derived there were seven,
     # and exactly one of them -- the 413 -- called `close_after/1` for itself; the other six
     # did not. Fixing the named ones and leaving the rest is how the same header defect was
     # found twice in this module already, so a step added to this function inherits the
@@ -584,7 +584,10 @@ if Code.ensure_loaded?(Plug) do
              {:ok, conn} <- check_one_line_each(conn) |> as(:header),
              {:ok, conn} <- check_header_text(conn) |> as(:header),
              conn = one_spelling(conn),
-             {:ok, conn} <- authorize(conn, opts.authorize) |> as(:authorize) do
+             {:ok, conn} <- authorize(conn, opts.authorize) |> as(:authorize),
+             # Last before the read: every other refusal keeps its precedence, and a body
+             # over the cap by its own account is not read.
+             {:ok, conn} <- check_length_within(conn) do
           read_body_bounded(conn, opts.read_timeout, opts.connection_timeout)
         end
 
@@ -777,6 +780,38 @@ if Code.ensure_loaded?(Plug) do
     # chunk resets the deadline with every byte (measured: served after 43 s under a 15 s
     # deadline). Refused before the body is read, with 411, so the bound below is the whole
     # body's for every request that gets to it.
+    # A body that says it is longer than the cap is refused before a byte of it is read. Over
+    # HTTP/2 the adapter hands a read up to the stream's whole receive window in one piece (what
+    # a read holds before the 413 below, in `read_by_deadline/5`, is the cap plus that window,
+    # 14 MiB under a 16 MiB window, measured), and a read's `:length` does not bound it; a
+    # declared length is the one thing the Plug has before the first read. So a client that
+    # declares its length, as an honest one does, is refused for it with nothing read, on both
+    # protocols. One that declares a false length, or none over HTTP/2, still meets the cap at
+    # the read. A value that is not a length (no digits, a sign, two values) is not judged here:
+    # the adapter frames the body, and the read is bounded as before.
+    defp check_length_within(conn) do
+      over =
+        conn
+        |> get_req_header("content-length")
+        |> Enum.any?(&(declared_length(&1) > @max_body_bytes))
+
+      if over, do: too_large(conn), else: {:ok, conn}
+    end
+
+    # The declared length when the value is decimal digits and nothing else (an optional run of
+    # spaces or tabs around them), else 0, which no cap refuses. Read at most 20 digits: a
+    # value longer than that is past any cap and is not turned into a large integer.
+    defp declared_length(value) do
+      case Regex.run(~r/\A[ \t]*([0-9]+)[ \t]*\z/, value, capture: :all_but_first) do
+        [digits] when byte_size(digits) > 20 -> @max_body_bytes + 1
+        [digits] -> decimal(digits, 0)
+        nil -> 0
+      end
+    end
+
+    defp decimal(<<d, rest::binary>>, sum), do: decimal(rest, sum * 10 + (d - ?0))
+    defp decimal(<<>>, sum), do: sum
+
     defp check_length_declared(conn) do
       case get_req_header(conn, "transfer-encoding") do
         [] ->

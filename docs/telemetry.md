@@ -34,7 +34,7 @@ Each is a refusal row of [`threat-model.md`](threat-model.md).
 
 | `class` | refused for | transports | answered |
 | -- | -- | -- | -- |
-| `:body_size` | a body or line past 1 MiB, or a frame declaring more | both | `413` / `-32600` |
+| `:body_size` | a body or line past 1 MiB, or a body or frame declaring more (a body declaring more is refused before it is read: no `bytes`) | both | `413` / `-32600` |
 | `:read_timeout` | a body not received within `:read_timeout` | HTTP | `408` / `-32600` |
 | `:read_failed` | the adapter's or the device's read failed | both | `400` / `-32700`; stdio `-32603` |
 | `:framing` | a body that does not declare its length (`transfer-encoding`); over stdio a line or frame the reader cannot place (a bare carriage return, a truncated line or frame, a bad or repeated `Content-Length`) | both | `411` / `-32600`; stdio `-32600` or `-32700` |

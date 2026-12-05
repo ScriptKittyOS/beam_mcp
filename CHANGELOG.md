@@ -92,6 +92,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **A body whose `content-length` is over the cap is refused before any of it is read.**
+  `413` / `-32600` with `connection: close`, as before, but after every other check and
+  before the first read, on both protocols: where 1.0.2 read the cap over HTTP/1 and up to the
+  stream's receive window over HTTP/2 (14 MiB under a 16 MiB window), nothing is read. A body
+  that declares no length, or a false one, over HTTP/2, is still refused at the read. How to
+  tell whether you are affected: an HTTP/1 client that sends a body over the cap all at once
+  may find the connection closed before it reads the `413`, as for any refusal before the read
+  (12 runs in 20 for a 2 MiB body, measured; 1.0.2 answered every one). A client that waits
+  before sending its body is answered `413` at once instead of `408` at `:read_timeout`.
+
 - **`tools/advisory_watch.exs` prints an entry it sets aside, rather than dropping it.** An
   advisory entry typed for another Hex package, one the registry had before the advisory was
   published, was dropped as being about that package, with no line. Anyone could have
