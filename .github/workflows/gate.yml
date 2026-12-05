@@ -110,6 +110,15 @@ jobs:
       - name: the regular-expression library charges for every construct but the three bounded ones
         if: ${{ matrix.leg == 'floor' || matrix.leg == 'head' }}
         run: MIX_ENV=test mix run --no-start tools/uncharged_canary.exs
+      # A `uses:` pinned by commit fixes the action's files, not what they run: each action's
+      # definition is read at its commit (composite steps followed), and a container named by
+      # tag is a finding but for the one exception the script names (tools/action_images.exs).
+      # The same for every leg, so it runs on one.
+      - name: every pinned action runs what its commit fixes
+        if: ${{ matrix.leg == 'head' }}
+        run: |
+          elixir tools/action_images.exs --self-test
+          elixir tools/action_images.exs
 
   # The pull-request body, read from the event and held to the same terms as the commit
   # messages (tools/text_terms.sh) -- the one public surface a person writes last, which no

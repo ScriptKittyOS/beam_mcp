@@ -155,6 +155,18 @@ defmodule BeamMCP.GovernanceTest do
     end
   end
 
+  # A commit pin fixes an action's files, not the container its definition names: the gate
+  # reads every definition at its commit, online, on the head leg (tools/action_images.exs).
+  test "the gate reads every pinned action's definition, its reader first held to fixed cases" do
+    gate = File.read!(".github/workflows/gate.yml")
+    assert gate =~ ~r/^\s+elixir tools\/action_images\.exs --self-test\s*$/m
+    assert gate =~ ~r/^\s+elixir tools\/action_images\.exs\s*$/m
+
+    {out, code} = System.cmd("elixir", ["tools/action_images.exs", "--self-test"])
+    assert code == 0, out
+    assert out =~ "action-images self-test ok"
+  end
+
   test "the Scorecard workflow runs on push to main and weekly, publishes, and holds only the permissions the action documents" do
     wf = ".github/workflows/scorecard.yml"
     assert wf in @workflows
