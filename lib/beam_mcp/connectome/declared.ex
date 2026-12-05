@@ -112,7 +112,8 @@ defmodule BeamMCP.Connectome.Declared do
     :level,
     :boundaries,
     :tool_modules,
-    :dynamic_allowlist
+    :dynamic_allowlist,
+    :pattern_dialect
   ]
   @levels [:module, :mfa, :boundary]
 
@@ -122,7 +123,9 @@ defmodule BeamMCP.Connectome.Declared do
   `level:` (`:module` by default, `:mfa`, or `:boundary`); `boundaries:` (a map from module to
   `{:application, app}` or `{:boundary_module, root}`; absent means group by OTP application);
   `tool_modules:` (a map from tool name to its implementing module); `dynamic_allowlist:` (a
-  list of caller `{module, function, arity}` the host vouches for).
+  list of caller `{module, function, arity}` the host vouches for); `pattern_dialect:` (`:ecma`
+  by default, or `:pcre`: the catalog is checked as `BeamMCP.Server.new/1` checks it under the
+  same option).
 
   Returns `{:ok, %Result{}}`, or `{:error, reason}` by name.
 
@@ -136,6 +139,7 @@ defmodule BeamMCP.Connectome.Declared do
          :ok <- reject_unknown(opts),
          {:ok, server} <- server(opts),
          {:ok, level} <- level(opts),
+         :ok <- pattern_dialect(opts),
          {:ok, boundaries} <- boundaries(opts),
          {:ok, modules} <- scope(opts),
          {:ok, catalog} <- catalog(opts, server),
@@ -228,6 +232,13 @@ defmodule BeamMCP.Connectome.Declared do
     end
   end
 
+  defp pattern_dialect(opts) do
+    case Keyword.get(opts, :pattern_dialect, :ecma) do
+      d when d in [:ecma, :pcre] -> :ok
+      other -> {:error, {:invalid, :pattern_dialect, other}}
+    end
+  end
+
   defp boundaries(opts) do
     case Keyword.get(opts, :boundaries) do
       nil -> {:ok, :application}
@@ -296,7 +307,7 @@ defmodule BeamMCP.Connectome.Declared do
         # The package's one contract check runs first, so a catalog it refuses is refused
         # here by the same reason and is never read: a `tools` entry that is not a ToolSpec
         # was once skipped silently by the comprehension in read_catalog/2.
-        case BeamMCP.Catalog.validate(module) do
+        case BeamMCP.Catalog.validate(module, Keyword.take(opts, [:pattern_dialect])) do
           :ok -> read_catalog(module, server)
           {:error, reason} -> {:error, {:invalid, :catalog, reason}}
         end

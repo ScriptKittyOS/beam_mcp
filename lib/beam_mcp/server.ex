@@ -150,7 +150,8 @@ defmodule BeamMCP.Server do
           resources_ttl_ms: non_neg_integer(),
           prompts_cache_scope: String.t(),
           prompts_ttl_ms: non_neg_integer(),
-          page_size: pos_integer()
+          page_size: pos_integer(),
+          pattern_dialect: :ecma | :pcre
         }
 
   # The behaviour a module above the core implements, and the reason it is declared here and
@@ -215,7 +216,8 @@ defmodule BeamMCP.Server do
     resources_cache_scope: "a string",
     prompts_ttl_ms: "a non-negative integer",
     prompts_cache_scope: "a string",
-    page_size: "a positive integer"
+    page_size: "a positive integer",
+    pattern_dialect: ":ecma or :pcre"
   ]
 
   @default_page_size 50
@@ -238,6 +240,7 @@ defmodule BeamMCP.Server do
   defp valid?(:prompts_ttl_ms, value), do: is_integer(value) and value >= 0
   defp valid?(:prompts_cache_scope, value), do: is_binary(value)
   defp valid?(:page_size, value), do: is_integer(value) and value > 0
+  defp valid?(:pattern_dialect, value), do: value in [:ecma, :pcre]
 
   @spec new(keyword()) :: state()
   def new(opts \\ []) do
@@ -281,7 +284,11 @@ defmodule BeamMCP.Server do
       prompts_cache_scope: Keyword.get(opts, :prompts_cache_scope, "private"),
       # The page size of every paginated list (`BeamMCP.Cursor`). The specification leaves
       # it to the server; a client walks `nextCursor` whatever it is.
-      page_size: Keyword.get(opts, :page_size, @default_page_size)
+      page_size: Keyword.get(opts, :page_size, @default_page_size),
+      # How a schema's `pattern` is read (`BeamMCP.Schema`): ECMA-262's way, which is what
+      # JSON Schema says a pattern is and what a client's validator does, or, for a host that
+      # needs 1.0.2's reading, PCRE's. The catalog is checked under it at startup.
+      pattern_dialect: Keyword.get(opts, :pattern_dialect, :ecma)
     }
   end
 
@@ -1078,7 +1085,7 @@ defmodule BeamMCP.Server do
   defp fetch_catalog!(opts) do
     catalog = Keyword.fetch!(opts, :catalog)
 
-    case Catalog.validate(catalog) do
+    case Catalog.validate(catalog, Keyword.take(opts, [:pattern_dialect])) do
       :ok ->
         catalog
 
@@ -1105,20 +1112,20 @@ defmodule BeamMCP.Server do
   # the keyword (both already advertised in tools/list), never an invalid-arguments result
   # that would blame the client.
   defp validate_and_dispatch(state, %ToolSpec{} = spec, arguments) do
-    with :ok <- schema_enforceable(spec.input_schema) do
+    with :ok <- schema_enforceable(spec.input_schema, state) do
       check_and_dispatch(state, spec, arguments)
     end
   end
 
-  defp schema_enforceable(schema) do
-    case Schema.check_schema(schema) do
+  defp schema_enforceable(schema, state) do
+    case Schema.check_schema(schema, pattern_dialect: state.pattern_dialect) do
       :ok -> :ok
       {:error, reason} -> {:schema_defect, reason}
     end
   end
 
   defp check_and_dispatch(state, spec, arguments) do
-    case Schema.validate(arguments, spec.input_schema) do
+    case Schema.validate(arguments, spec.input_schema, pattern_dialect: state.pattern_dialect) do
       :ok ->
         args = normalize_arguments(arguments, spec.input_schema)
         dispatch(state, spec, args)

@@ -24,6 +24,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
   import ExUnit.CaptureLog
 
   alias BeamMCP.{Cursor, Server}
+  alias BeamMCP.Schema.ECMA
   alias BeamMCP.Transport.{HTTP, Stdio}
 
   @meta %{
@@ -504,59 +505,86 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       end
     end
 
-    test "pattern reads \\d, \\w and $ as ECMA-262 does: no match before a trailing newline, ASCII digits only" do
+    test "pattern reads \\d, \\w and $ as ECMA-262 does, in both dialects: no match before a trailing newline, ASCII digits only" do
       only = fn pattern -> %{"properties" => %{"a" => %{"pattern" => pattern}}} end
 
-      assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "abc\n"}, only.("^[a-z]+$"))
-      assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "٣"}, only.("^\\d$"))
-      assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "\u00a0"}, only.("^\\s$"))
+      for opts <- [[], [pattern_dialect: :pcre]] do
+        v = &BeamMCP.Schema.validate(%{"a" => &1}, only.(&2), opts)
 
-      # \w is ASCII (PCRE2, from OTP 28; OTP 27's PCRE 8 also took U+00AA to U+00FF, and the
-      # floor is 28 from 1.1.0).
-      assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "Ā"}, only.("^\\w$"))
-      assert {:error, _} = BeamMCP.Schema.validate(%{"a" => "é"}, only.("^\\w$"))
+        assert {:error, _} = v.("abc\n", "^[a-z]+$")
+        assert {:error, _} = v.("٣", "^\\d$")
 
-      assert :ok = BeamMCP.Schema.validate(%{"a" => "abc"}, only.("^[a-z]+$"))
-      assert :ok = BeamMCP.Schema.validate(%{"a" => "é"}, only.("^.$"))
+        # \w is ASCII (PCRE2, from OTP 28; OTP 27's PCRE 8 also took U+00AA to U+00FF, and the
+        # floor is 28 from 1.1.0).
+        assert {:error, _} = v.("Ā", "^\\w$")
+        assert {:error, _} = v.("é", "^\\w$")
+
+        assert :ok = v.("abc", "^[a-z]+$")
+        assert :ok = v.("é", "^.$")
+      end
     end
 
-    # The moduledoc called these classes ECMA-262's until 1.0.2. They are PCRE's, and in two
-    # places a pattern admits what a client's own validator refuses. Pinned so the page and
-    # the code cannot part again; measured the same on OTP 27 and 28.
-    test "where pattern is not ECMA-262: \\s is ASCII's six, and . stops only at a line feed" do
+    # ECMA-262's `\s` is TAB, LF, VT, FF, CR, SP, U+FEFF, U+2028, U+2029 and every Zs; its `.`
+    # stops at LF, CR, U+2028 and U+2029. The library's own `\s` and `.` are not those, so the
+    # default writes each out as its code points (BeamMCP.Schema.ECMA), and an allowlist such
+    # as `^\\S+$` refuses what a client's validator refuses. The sets were checked against node
+    # 22's `/\\s/u` over every code point.
+    @ecma_space ["\t", "\n", "\v", "\f", "\r", " "] ++
+                  ["\u00A0", "\u1680", "\u2000", "\u2007", "\u200A", "\u2028", "\u2029"] ++
+                  ["\u202F", "\u205F", "\u3000", "\uFEFF"]
+
+    test "pattern reads \\s, \\S and . as ECMA-262 does, by default, inside a class and under negation too" do
       only = fn pattern -> %{"properties" => %{"a" => %{"pattern" => pattern}}} end
       v = &BeamMCP.Schema.validate(%{"a" => &1}, only.(&2))
+
+      for space <- @ecma_space do
+        assert :ok = v.(space, "^\\s$")
+        assert :ok = v.(space, "^[\\s]$")
+        assert {:error, _} = v.(space, "^[^\\s]$")
+        assert {:error, _} = v.(space, "^[\\S]$")
+        assert {:error, _} = v.("a" <> space <> "b", "^\\S+$")
+      end
+
+      # Neither is white space to ECMA-262: U+0085 (the library's \s with Unicode properties
+      # takes it), U+180E (Zs until Unicode 6.3), U+200B.
+      for other <- ["\u0085", "\u180E", "\u200B"] do
+        assert {:error, _} = v.(other, "^\\s$")
+        assert :ok = v.("a" <> other <> "b", "^\\S+$")
+        assert :ok = v.(other, "^[^\\s]$")
+      end
+
+      for terminator <- ["\n", "\r", "\u2028", "\u2029"] do
+        assert {:error, _} = v.("a" <> terminator <> "b", "^a.b$")
+        # In a class a `.` is the character.
+        assert :ok = v.(terminator, "^[^.]$")
+      end
+
+      assert :ok = v.("a\u0085b", "^a.b$")
+      assert :ok = v.("a😀b", "^a.b$")
+    end
+
+    # Kept for a host that sets `pattern_dialect: :pcre`, which reads as 1.0.2 did: the
+    # library's `\s` is ASCII's six and its `.` stops only at a line feed, so an allowlist
+    # written as what it leaves out admits what a client's validator refuses.
+    test "under pattern_dialect: :pcre, \\s is ASCII's six, and . stops only at a line feed, as in 1.0.2" do
+      only = fn pattern -> %{"properties" => %{"a" => %{"pattern" => pattern}}} end
+      v = &BeamMCP.Schema.validate(%{"a" => &1}, only.(&2), pattern_dialect: :pcre)
 
       for space <- ["\t", "\n", "\v", "\f", "\r", " "] do
         assert :ok = v.(space, "^\\s$")
         assert {:error, _} = v.("a" <> space <> "b", "^\\S+$")
       end
 
-      # White space to ECMA-262, not to this reader: an allowlist of "no white space" admits them.
-      for space <- [
-            "\u00A0",
-            "\u1680",
-            "\u2000",
-            "\u200A",
-            "\u2028",
-            "\u2029",
-            "\u202F",
-            "\u205F",
-            "\u3000",
-            "\uFEFF"
-          ] do
+      for space <- @ecma_space -- ["\t", "\n", "\v", "\f", "\r", " "] do
         assert {:error, _} = v.(space, "^\\s$")
         assert :ok = v.("a" <> space <> "b", "^\\S+$")
-        # The allowlist the moduledoc tells a host to write refuses each.
         assert {:error, _} = v.("a" <> space <> "b", "^[A-Za-z0-9_.-]+$")
       end
 
-      # ECMA-262's `.` stops at all four line terminators; this one at the line feed.
       assert {:error, _} = v.("a\nb", "^a.b$")
 
       for terminator <- ["\r", "\u2028", "\u2029"] do
         assert :ok = v.("a" <> terminator <> "b", "^a.b$")
-        assert {:error, _} = v.("a" <> terminator <> "b", "^[A-Za-z0-9_.-]+$")
       end
     end
 
@@ -696,6 +724,12 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
   # Four found by the review of the 1.0.2 candidate, each a cost or a size the first fixes
   # left to the client.
   describe "what checking a value costs is the value's size, whatever the schema's" do
+    # A test below that names a construct ECMA-262 does not have (a verb, `\\X`, a possessive
+    # quantifier, `\\Q`, inline options, recursion) runs under `pattern_dialect: :pcre`, which
+    # reads as 1.0.2 did and keeps every bound. Where the same bound reaches ECMA-262's syntax,
+    # the default is tested beside it.
+    defp pcre(args, schema), do: BeamMCP.Schema.validate(args, schema, pattern_dialect: :pcre)
+
     defp spent(fun) do
       parent = self()
 
@@ -865,7 +899,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
         }
 
         plain = Regex.match?(Regex.compile!(pattern, [:unicode, :dollar_endonly]), string)
-        checked = BeamMCP.Schema.validate(%{"s" => string}, schema) == :ok
+        checked = pcre(%{"s" => string}, schema) == :ok
 
         assert checked == plain,
                "#{inspect(pattern)} on #{byte_size(string)} bytes: the pattern says #{plain}"
@@ -887,7 +921,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
             {"[0-9]+[a-z]", String.duplicate("7", 200), :refused}
           ] do
         schema = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
-        result = BeamMCP.Schema.validate(%{"s" => string}, schema)
+        result = pcre(%{"s" => string}, schema)
 
         case answer do
           :ok -> assert result == :ok, pattern
@@ -961,12 +995,12 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
         end
 
         assert {:error, reason} =
-                 BeamMCP.Schema.validate(%{"s" => short}, schema.(prefix <> "(a+)+$"))
+                 pcre(%{"s" => short}, schema.(prefix <> "(a+)+$"))
 
         assert reason =~ "in the work its length allows", prefix
 
         assert {:error, reason} =
-                 BeamMCP.Schema.validate(%{"s" => long}, schema.(prefix <> "[0-9]+[a-z]"))
+                 pcre(%{"s" => long}, schema.(prefix <> "[0-9]+[a-z]"))
 
         assert reason =~ "in the work its length allows", prefix
       end
@@ -1009,7 +1043,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
 
         differ =
           for s <- strings,
-              BeamMCP.Schema.validate(%{"s" => s}, schema.(pattern)) == :ok !=
+              pcre(%{"s" => s}, schema.(pattern)) == :ok !=
                 Regex.match?(library, s),
               do: s
 
@@ -1030,7 +1064,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
         # every refusal for work, so what tells them apart is that no process was started.
         assert {{:error, reason}, 0} =
                  started(fn ->
-                   BeamMCP.Schema.validate(%{"s" => first <> tail}, schema.(pattern))
+                   pcre(%{"s" => first <> tail}, schema.(pattern))
                  end)
 
         assert reason =~ "s could not be matched", pattern
@@ -1055,7 +1089,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       end
 
       started = fn pattern, string ->
-        started(fn -> BeamMCP.Schema.validate(%{"s" => string}, schema.(pattern)) end)
+        started(fn -> pcre(%{"s" => string}, schema.(pattern)) end)
       end
 
       for {pattern, string} <- [
@@ -1110,7 +1144,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       end
 
       started = fn pattern, string ->
-        started(fn -> BeamMCP.Schema.validate(%{"s" => string}, schema.(pattern)) end)
+        started(fn -> pcre(%{"s" => string}, schema.(pattern)) end)
       end
 
       marked = 1
@@ -1123,12 +1157,12 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
           ] do
         assert started.(pattern, "y") == {:ok, marked}, pattern
         assert started.(beside, "y") == {:ok, 1}, beside
-        assert BeamMCP.Schema.validate(%{"s" => long}, schema.(beside)) == :ok, beside
+        assert pcre(%{"s" => long}, schema.(beside)) == :ok, beside
 
         if served do
-          assert BeamMCP.Schema.validate(%{"s" => long}, schema.(pattern)) == :ok, pattern
+          assert pcre(%{"s" => long}, schema.(pattern)) == :ok, pattern
         else
-          assert {:error, reason} = BeamMCP.Schema.validate(%{"s" => long}, schema.(pattern))
+          assert {:error, reason} = pcre(%{"s" => long}, schema.(pattern))
           assert reason =~ "s could not be matched", pattern
         end
       end
@@ -1199,7 +1233,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       }
 
       strings = List.duplicate(string, 60)
-      {micros, answer} = :timer.tc(fn -> BeamMCP.Schema.validate(%{"v" => strings}, many) end)
+      {micros, answer} = :timer.tc(fn -> pcre(%{"v" => strings}, many) end)
 
       assert {:error, reason} = answer
       assert reason =~ "could not be matched against the required pattern in the work"
@@ -1260,7 +1294,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
         schema = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
 
         {micros, answer} =
-          :timer.tc(fn -> BeamMCP.Schema.validate(%{"s" => string}, schema) end)
+          :timer.tc(fn -> pcre(%{"s" => string}, schema) end)
 
         assert {:error, reason} = answer, pattern
         assert reason =~ "could not be matched against the required pattern in the work"
@@ -1275,7 +1309,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
         string = String.duplicate("a", 200_000) <> "!x"
 
         {micros, answer} =
-          :timer.tc(fn -> BeamMCP.Schema.validate(%{"s" => string}, schema) end)
+          :timer.tc(fn -> pcre(%{"s" => string}, schema) end)
 
         assert {:error, reason} = answer, pattern
         assert reason =~ "could not be matched against the required pattern in the work"
@@ -1285,10 +1319,10 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       # What they are for still works: clusters counted, and a quote closed by its like,
       # in strings of ordinary length, to the limit exactly.
       named = %{"type" => "object", "properties" => %{"s" => %{"pattern" => "^\\X{1,50}$"}}}
-      assert :ok = BeamMCP.Schema.validate(%{"s" => String.duplicate("e\u0301", 50)}, named)
+      assert :ok = pcre(%{"s" => String.duplicate("e\u0301", 50)}, named)
 
       assert {:error, _} =
-               BeamMCP.Schema.validate(%{"s" => String.duplicate("e\u0301", 51)}, named)
+               pcre(%{"s" => String.duplicate("e\u0301", 51)}, named)
 
       quoted = %{
         "type" => "object",
@@ -1297,11 +1331,11 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
 
       at_limit = "'" <> String.duplicate("q", 16_382) <> "'"
       assert byte_size(at_limit) == 16_384
-      assert :ok = BeamMCP.Schema.validate(%{"s" => at_limit}, quoted)
-      assert {:error, "s does not match" <> _} = BeamMCP.Schema.validate(%{"s" => "'q\""}, quoted)
+      assert :ok = pcre(%{"s" => at_limit}, quoted)
+      assert {:error, "s does not match" <> _} = pcre(%{"s" => "'q\""}, quoted)
 
       assert {:error, "s could not be matched" <> _} =
-               BeamMCP.Schema.validate(%{"s" => "'q" <> at_limit}, quoted)
+               pcre(%{"s" => "'q" <> at_limit}, quoted)
 
       # The characters are looked for anywhere in the pattern, which errs one way only: an
       # escaped backslash before the letter, a class or a quotation holding the characters
@@ -1321,7 +1355,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
           ] do
         refused? = anywhere?
         plain = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
-        answer = BeamMCP.Schema.validate(%{"s" => string}, plain)
+        answer = pcre(%{"s" => string}, plain)
         assert match?({:error, "s could not be matched" <> _}, answer) == refused?, pattern
       end
     end
@@ -1355,7 +1389,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
             sample.(sample, base)
           end)
 
-        answer = BeamMCP.Schema.validate(%{"s" => string}, schema.(pattern))
+        answer = pcre(%{"s" => string}, schema.(pattern))
         send(sampler, :stop)
         assert_receive {:most, most}
         {answer, most - base}
@@ -1379,13 +1413,13 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
 
       # And a repeated group is served to the limit: two frames a letter here.
       assert :ok =
-               BeamMCP.Schema.validate(
+               pcre(
                  %{"s" => String.duplicate("a", 32_000)},
                  schema.("^(?:a|b)*$")
                )
 
       assert {:error, "s could not be matched" <> _} =
-               BeamMCP.Schema.validate(
+               pcre(
                  %{"s" => String.duplicate("a", 33_000)},
                  schema.("^(?:a|b)*$")
                )
@@ -1434,7 +1468,7 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
                 _ = Enum.reduce(1..rem(i * 37, 3_900), 0, &(&1 + &2))
 
                 answer =
-                  BeamMCP.Schema.validate(%{"s" => String.duplicate("a", n)}, schema.(pattern))
+                  pcre(%{"s" => String.duplicate("a", n)}, schema.(pattern))
 
                 send(parent, {:answer, pattern, n, answer})
               end
@@ -1467,6 +1501,179 @@ defmodule BeamMCP.ArgumentsSchemaAndFaultsTest do
       end
 
       assert Process.info(self(), :messages) == {:messages, []}
+    end
+
+    # The same bounds under the default reading, which hands the library the pattern as
+    # ECMA-262 reads it, written out (BeamMCP.Schema.ECMA): every bound reads what the library
+    # is given, so a written-out pattern is one try, an allowance and a clock like any other.
+    test "under the default reading, a long string is answered as the written-out pattern answers" do
+      filler = String.duplicate("xy ", 200)
+
+      patterns = [
+        "foo",
+        "^foo",
+        "foo$",
+        "(?<=xy )foo",
+        "(?<!xy )foo",
+        "\\bfoo\\b",
+        "(fo)o\\1",
+        "\\1(fo)o",
+        "foo|bar",
+        "^(?:xy )+$",
+        "é{2}",
+        "[^\\n]foo",
+        "xy.foo",
+        "xy\\sfoo",
+        "[\\s\\S]foo",
+        "[^]foo",
+        "\\u0066oo",
+        "^[0-9(*)+-]+$",
+        "\\(*x",
+        "^\\(?0[0-9]+\\)?$"
+      ]
+
+      strings = [
+        filler,
+        filler <> "foo",
+        "foo" <> filler,
+        filler <> "\nfoo\n" <> filler,
+        filler <> "xy foo",
+        filler <> "xy foo",
+        filler <> "foofo",
+        filler <> "éé",
+        "",
+        "foo",
+        "xy foo",
+        "xy\nfoo",
+        "foofo",
+        "éé",
+        "((x",
+        "(0123)",
+        "+1(555)*12"
+      ]
+
+      for pattern <- patterns, string <- strings do
+        schema = %{
+          "type" => "object",
+          "properties" => %{"s" => %{"type" => "string", "pattern" => pattern}}
+        }
+
+        {:ok, source} = ECMA.translate(pattern)
+        plain = Regex.match?(Regex.compile!(source, [:unicode, :dollar_endonly]), string)
+        checked = BeamMCP.Schema.validate(%{"s" => string}, schema) == :ok
+
+        assert checked == plain,
+               "#{inspect(pattern)} on #{byte_size(string)} bytes: the pattern says #{plain}"
+      end
+    end
+
+    test "under the default reading, the allowance is far above what a pattern that reads the string once spends" do
+      mib = 1_048_576
+
+      for {pattern, string, answer} <- [
+            {"^[A-Za-z0-9_.-]+$", String.duplicate("a", mib), :ok},
+            {"^[A-Za-z0-9_.-]+$", String.duplicate("a", mib - 1) <> "!", :refused},
+            {"^\\S+$", String.duplicate("a", mib), :ok},
+            {"^.+$", String.duplicate("é", div(mib, 2)), :ok},
+            {"foo", String.duplicate("a", mib) <> "foo", :ok},
+            {"(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta)$",
+             String.duplicate("b", mib) <> "eta", :ok},
+            {"^[A-Za-z0-9+/]*={0,2}$", String.duplicate("QUJD", div(mib, 4)), :ok},
+            {"^[\\u00E0-\\u00FF]+$", String.duplicate("é", div(mib, 2)), :ok},
+            {"[0-9]+[a-z]", String.duplicate("7", 200) <> "a", :ok},
+            {"[0-9]+[a-z]", String.duplicate("7", 200), :refused}
+          ] do
+        schema = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
+        result = BeamMCP.Schema.validate(%{"s" => string}, schema)
+
+        case answer do
+          :ok -> assert result == :ok, pattern
+          :refused -> assert result == {:error, "s does not match the required pattern"}, pattern
+        end
+      end
+    end
+
+    # A back-reference is ECMA-262's, and is written out as one the library charges too
+    # little for (`(?(1)\g{1}|)`): the 16,384-byte rule holds it as it holds 1.0.2's.
+    test "under the default reading, a back-reference is not run against a long string" do
+      for {pattern, string} <- [
+            {"(a*)\\1b", String.duplicate("a", 1_000_000) <> "cb"},
+            {"(?<q>[\"'])\\k<q>x", String.duplicate("''", 500_000)}
+          ] do
+        schema = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
+
+        {micros, answer} =
+          :timer.tc(fn -> BeamMCP.Schema.validate(%{"s" => string}, schema) end)
+
+        assert {:error, reason} = answer, pattern
+        assert reason =~ "could not be matched against the required pattern in the work"
+        assert micros < 2_000_000, "#{pattern} took #{div(micros, 1000)} ms"
+      end
+
+      quoted = %{
+        "type" => "object",
+        "properties" => %{"s" => %{"pattern" => "^([\"'])[^\"']*\\1$"}}
+      }
+
+      at_limit = "'" <> String.duplicate("q", 16_382) <> "'"
+      assert :ok = BeamMCP.Schema.validate(%{"s" => at_limit}, quoted)
+      assert {:error, "s does not match" <> _} = BeamMCP.Schema.validate(%{"s" => "'q\""}, quoted)
+
+      assert {:error, "s could not be matched" <> _} =
+               BeamMCP.Schema.validate(%{"s" => "'q" <> at_limit}, quoted)
+
+      # A literal backslash is written out as a code point, so `\\1` (a backslash, then
+      # a digit) is no back-reference here, and a long string is run against it.
+      plain = %{"type" => "object", "properties" => %{"s" => %{"pattern" => "^[\\\\1X]+$"}}}
+      assert :ok = BeamMCP.Schema.validate(%{"s" => String.duplicate("X", 100_000)}, plain)
+    end
+
+    @tag timeout: 120_000
+    test "under the default reading, a pattern check holds a bounded number of frames" do
+      schema = fn pattern ->
+        %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
+      end
+
+      letters = String.duplicate("a", 1_000_000)
+
+      for pattern <- ["^(?:a|b)*c", "^(a|b)*$", "(?:a|b)*[cd]", "^(?:a|\\s)*$"] do
+        assert {:error, reason} = BeamMCP.Schema.validate(%{"s" => letters}, schema.(pattern))
+
+        assert reason ==
+                 "s could not be matched against the required pattern in the memory a check may hold",
+               pattern
+      end
+
+      # ECMA-262 has no possessive group; a class keeps no frame for each repetition.
+      assert :ok = BeamMCP.Schema.validate(%{"s" => letters}, schema.("^[ab]*$"))
+      assert :ok = BeamMCP.Schema.validate(%{"s" => letters}, schema.("^[a\\s]*$"))
+
+      assert :ok =
+               BeamMCP.Schema.validate(
+                 %{"s" => String.duplicate("a", 32_000)},
+                 schema.("^(?:a|b)*$")
+               )
+    end
+
+    # What the runtime can end a match for (a heap limit the pattern names, a recursion) is
+    # not ECMA-262, and the default refuses it at startup: no check of the default reading
+    # can be ended by the runtime, nor leave the runtime's log line.
+    test "under the default reading, a pattern the runtime could end is refused at startup, by name" do
+      looks = String.duplicate("(?=[ab]*+$)", 30)
+
+      for {pattern, named} <- [
+            {"(*LIMIT_HEAP=1)^(?:a|b)*c", "a verb or option `(*...)`"},
+            {"^(?:b|(?R))$", "a recursion or subroutine call"},
+            {"(?:(?:a|b)*(?:a|b)*c|(?R))", "a recursion or subroutine call"},
+            {"(" <> looks <> "x|(?1))", "a possessive quantifier"},
+            {"(?<n>x|(?&n))", "a recursion or subroutine call"}
+          ] do
+        schema = %{"type" => "object", "properties" => %{"s" => %{"pattern" => pattern}}}
+        assert {:error, reason} = BeamMCP.Schema.check_schema(schema)
+        assert reason =~ "the schema, property s: pattern is not read as ECMA-262 reads it: "
+        assert reason =~ named, reason
+        assert {:error, ^reason} = BeamMCP.Schema.validate(%{"s" => "a"}, schema)
+      end
     end
 
     # Each long check looked through the caller's whole mailbox, twice: a thousand strings

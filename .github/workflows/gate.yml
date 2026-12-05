@@ -103,6 +103,13 @@ jobs:
         env:
           PUBLICATION_TERMS: ${{ secrets.PUBLICATION_TERMS }}
           PUBLICATION_TERMS_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '1' || '' }}
+      # The schema checker bounds by name the three constructs the runtime's regular-expression
+      # library charges a process too little for (`\X`, a back-reference, a script run). A new
+      # library could add a fourth: generated patterns, fixed seeds, in both the library's
+      # syntax and ECMA-262's as written out, on OTP 28 and 29 (about three minutes a leg).
+      - name: the regular-expression library charges for every construct but the three bounded ones
+        if: ${{ matrix.leg == 'floor' || matrix.leg == 'head' }}
+        run: MIX_ENV=test mix run --no-start tools/uncharged_canary.exs
 
   # The pull-request body, read from the event and held to the same terms as the commit
   # messages (tools/text_terms.sh) -- the one public surface a person writes last, which no

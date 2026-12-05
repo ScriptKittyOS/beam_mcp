@@ -102,6 +102,38 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **A schema's `pattern` is read as ECMA-262 reads it; `pattern_dialect: :pcre` keeps 1.0.2's
+  reading.** JSON Schema says a pattern is an ECMA-262 regular expression, and a client's
+  validator compiles it as `new RegExp(pattern, "u")`. 1.0.x handed it to the runtime's PCRE as
+  written, which reads `\s`, `\S` and `.` otherwise: `^\S+$` admitted the no-break space,
+  U+2028, U+FEFF and the other spaces ECMA-262 counts as white space, and `.` matched a carriage
+  return, U+2028 and U+2029. It also refused ECMA-262 syntax PCRE spells otherwise: `\u0041`,
+  `\u{1F600}`, a surrogate pair, `[]` and `[^]`. A pattern is now parsed by ECMA-262's grammar
+  and written out for the library, every class as the code points it holds. Checked against
+  node 22's `RegExp` on OTP 28 and 29: 3,000 generated patterns against 100 strings each, the 80
+  distinct patterns of a public catalog of 9,971 MCP tools, and 201 cases at the edges of the
+  grammar, with no answer different; 1.0.2 differed on 5,915 of the 300,000 generated pairs and
+  on 26 of the catalog's 4,400. A pattern ECMA-262 does not read is refused when the catalog is
+  loaded, naming the construct and the character it stands at: an atomic group, a possessive
+  quantifier, `\Q`, inline options, a backtracking verb, a recursion, `\X`, `\A`, a POSIX class
+  and the rest. So is a pattern ECMA-262 reads that the library would read otherwise, or not at
+  all: a back-reference to a group in a repeated atom or in a lookbehind, or inside its own
+  group; a lookbehind of unbounded length; a count above 65,535; `\p{Bidi_Mirrored}`,
+  `\p{scx=Common}`, `\p{scx=Inherited}` and `\p{Changes_When_NFKC_Casefolded}`. The public
+  catalog holds none of either kind. Neither a heap limit (`(*LIMIT_HEAP=...)`) nor a recursion
+  can be written under the default, so no check can be ended by the runtime, nor leave the
+  runtime's log line. A `\p{...}` class has the members of the runtime's Unicode tables: on
+  OTP 28.5.0.9 Unicode 17's, as node 22's; on OTP 29.1, whose library has Unicode 16's, a
+  character Unicode 17 assigned is not in `\p{L}`, and the four scripts it added are refused.
+  `BeamMCP.Server.new/1` takes `pattern_dialect: :pcre` to read as 1.0.2 did, with every bound
+  it had; `BeamMCP.Schema.validate/3` and `BeamMCP.Catalog.validate/2` are new and take the
+  same option, and `BeamMCP.Connectome.Declared.build/1` takes it too. How to tell whether you
+  are affected: your server now refuses to start, naming a tool's pattern (write it as ECMA-262
+  reads it, which is how your clients read it, or pass `pattern_dialect: :pcre`); or a client's
+  string your pattern admitted is refused, as the client's own validator refused it. ECMA-262
+  has no possessive group: a host whose repeated group meets strings longer than the frame
+  bound allows writes it as a class where it is one, or bounds the string with `maxLength`.
+
 - **Over HTTP, a request with no `Content-Type` is refused with `415`, as one with another
   media type is; `allow_missing_content_type: true` serves it.** 1.0.x served an unlabelled
   body, since the specification does not ask a client to send the header; a filter in front
