@@ -76,6 +76,20 @@ All notable changes to this project are documented here. The format follows
   fault in the host's code is not a refusal and emits none. The contract is
   `docs/telemetry.md`.
 
+- **`BeamMCP.Transport.Stdio.run/1` takes `legacy_framing: false`.** It turns off the
+  `Content-Length` framing, which no MCP revision has: every message is then a line, a line
+  that begins `Content-Length:` is a line that is not JSON (`-32700`), and a line the decoder
+  refuses is answered and the next line read. The requests served are the ones a reader of
+  lines sees, so a filter in front written for lines sees every request served (with the
+  default, a request in a `Content-Length` frame is served and such a filter does not see it).
+  The default stays `true` through 1.x.
+
+### Deprecated
+
+- **The stdio transport's `Content-Length` framing, as a default.** `legacy_framing:` defaults
+  to `true` in 1.x and to `false` from 2.0. A host whose clients send `Content-Length` frames
+  passes `legacy_framing: true` before then.
+
 ### Changed
 
 - **`tools/advisory_watch.exs` prints an entry it sets aside, rather than dropping it.** An

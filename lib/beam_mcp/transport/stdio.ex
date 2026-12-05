@@ -33,7 +33,8 @@ defmodule BeamMCP.Transport.Stdio do
   not read, a reader in front of it (a filter, an audit proxy) may have read as something,
   and whatever follows would be framed by a guess.
 
-  In line mode these end the reading:
+  In line mode, with the default `legacy_framing: true`, these end the reading (with `false`,
+  only the last three; see the option below):
 
     * a line that is not JSON, whatever it holds (a length named in another spelling, with
       anything in front of the name, is one such line and needs no rule of its own);
@@ -73,7 +74,26 @@ defmodule BeamMCP.Transport.Stdio do
 
   A filter that stands in front of this transport has to frame the way it does, in both modes.
   One that reads lines only does not see a request that arrives in a `Content-Length` frame,
-  and one that reads frames only takes a line for a header.
+  and one that reads frames only takes a line for a header. With `legacy_framing: false`
+  (below) there is one mode, the line, and a filter that reads lines sees every request served.
+
+  ## The `:legacy_framing` option: lines only
+
+    * `:legacy_framing`, `true` or `false`, default `true` (from 1.1.0). `false` turns the length
+      mode off. A line that begins `Content-Length:` is then a line that is not JSON: it is
+      answered `-32700` and the next line is read. What followed it is read as lines: an empty
+      line is skipped, and a body that is a whole line of JSON is served, as a reader of lines
+      would pass it on. With one framing every reader of lines places a line where this one does, so
+      a line the decoder refuses (not JSON, nested too deep, a repeated key, a number too long)
+      is answered and the next line read too; the requests served are the ones a reader of lines
+      sees. A carriage return inside a line, a line over the bound and a line the input ends
+      inside still end the reading: there a reader of lines may place a line where this one did
+      not.
+
+  No MCP revision frames a message by `Content-Length`; the mode exists because the tree this
+  package came from spoke LSP framing by mistake. **The default turns to `false` at 2.0.** A
+  host whose clients speak MCP's framing can set `legacy_framing: false` now; one with a client
+  that sends `Content-Length` frames keeps the default through 1.x.
 
   A line that is not UTF-8 is refused. Through 1.0.2, on OTP 27 in line mode, it was not:
   that release's device hands over each byte that is not UTF-8 as the Latin-1 character of
@@ -90,7 +110,8 @@ defmodule BeamMCP.Transport.Stdio do
         server_name: "my-app"
       )
 
-  Options are `BeamMCP.Server.new/1`'s, and one of this transport's own; `:catalog` is required.
+  Options are `BeamMCP.Server.new/1`'s, and two of this transport's own (`:server` and
+  `:legacy_framing`, below); `:catalog` is required.
 
   ## The `:server` option: a module above the core
 
@@ -126,16 +147,29 @@ defmodule BeamMCP.Transport.Stdio do
   Runs the read/answer loop on standard input and output until end of input.
 
   Blocks the calling process. Options are passed to the server module's `c:BeamMCP.Server.new/1`
-  -- by default `BeamMCP.Server.new/1` -- all but `:server`, which names that module.
+  -- by default `BeamMCP.Server.new/1` -- all but `:server`, which names that module, and
+  `:legacy_framing`, which says whether a `Content-Length` frame is read (the module's
+  documentation).
   """
   @spec run(keyword()) :: :ok
   def run(opts \\ []) do
-    {server, server_opts} = Keyword.pop(opts, :server, Server)
+    {server, opts} = Keyword.pop(opts, :server, Server)
+    {legacy, server_opts} = Keyword.pop(opts, :legacy_framing, true)
     validate_server!(server)
+    validate_legacy_framing!(legacy)
 
     byte_exact!()
     name = BeamMCP.Refusal.server_name(server_opts)
-    loop(server, server.new(server_opts), values(Keyword.get(server_opts, :catalog)), name)
+    reading = %{max: values(Keyword.get(server_opts, :catalog)), legacy: legacy}
+    loop(server, server.new(server_opts), reading, name)
+  end
+
+  defp validate_legacy_framing!(legacy) when is_boolean(legacy), do: :ok
+
+  defp validate_legacy_framing!(other) do
+    raise ArgumentError,
+          "BeamMCP.Transport.Stdio's :legacy_framing must be true or false, got: " <>
+            BeamMCP.Fault.shape(other)
   end
 
   # The wire is bytes, and the device is made to move them unchanged before the first read.
@@ -193,14 +227,14 @@ defmodule BeamMCP.Transport.Stdio do
 
   # Through `server` and no literal: a call naming BeamMCP.Server in this loop would serve the
   # default whatever the host passed, and a census over the transports refuses one.
-  defp loop(server, state, max, name) do
-    case read_message(max) do
+  defp loop(server, state, reading, name) do
+    case read_message(reading) do
       :eof ->
         :ok
 
       {:ok, message} ->
         case serve(server, state, message, name) do
-          {:cont, next_state} -> loop(server, next_state, max, name)
+          {:cont, next_state} -> loop(server, next_state, reading, name)
           :stop -> :ok
         end
 
@@ -209,7 +243,7 @@ defmodule BeamMCP.Transport.Stdio do
         answer = refusal(reason)
         refused(BeamMCP.Refusal.class(reason), answer, name)
         write_message(answer)
-        loop(server, state, max, name)
+        loop(server, state, reading, name)
 
       # Something this reader cannot place. It is answered, and nothing after it is served:
       # any next read would frame the rest by a guess. The stop is the input's, not the
@@ -373,20 +407,24 @@ defmodule BeamMCP.Transport.Stdio do
   # This previously implemented LSP framing (Content-Length headers), so no conformant
   # MCP client could complete a handshake. Content-Length is still accepted on read so
   # existing callers keep working, but responses are always newline-delimited.
-  defp read_message(max) do
+  defp read_message(reading) do
     case read_line() do
       :eof -> :eof
       {:error, _reason} -> {:halt, :read_failed}
-      {:line, line, :lf} -> message_in(line, max)
+      {:line, line, :lf} -> message_in(line, reading)
       {:line, _line, :eof} -> {:halt, :truncated_line}
-      {:too_long, %{head: head}} -> {:halt, over_long(head)}
+      {:too_long, %{head: head}} -> {:halt, over_long(head, legacy?(reading))}
     end
   end
 
   # What a line held past the bound went unread: a length, a carriage return and a second
   # line, anything. If it began a frame, its length is what went unread.
-  defp over_long(head),
-    do: if(content_length_header?(head), do: :invalid_content_length, else: :frame_too_large)
+  defp over_long(head, legacy),
+    do:
+      if(legacy and content_length_header?(head),
+        do: :invalid_content_length,
+        else: :frame_too_large
+      )
 
   # A line ends at its line feed, with one carriage return before it or none. Until 1.0.2
   # any number of them was trimmed, and one inside a line was the JSON white space it is: a
@@ -398,21 +436,35 @@ defmodule BeamMCP.Transport.Stdio do
   # with a space in front) had the frame's body served line by line. The 1.0.2 candidate
   # listed such spellings; a review found more (U+3000 in front, a megabyte in front), and a
   # list has no last entry. So there is none: JSON, or the end.
-  defp message_in(line, max) do
+  #
+  # WITH THE LENGTH MODE OFF (`legacy_framing: false`) there is one framing, the line, and
+  # every reader of lines places a line where this one does: a line that begins
+  # `Content-Length:` is a line that is not JSON, and a line the decoder refuses was still a
+  # whole line. Each is answered and the next line read, so the requests served are the ones
+  # a reader of lines sees. A bare carriage return, a line past the bound and a line the
+  # input ends inside still end the reading: there a reader of lines may place a line where
+  # this one did not.
+  defp message_in(line, %{max: max, legacy: legacy} = reading) do
     cond do
-      line in ["", "\r"] -> read_message(max)
-      content_length_header?(line) -> read_legacy_framed(line, max)
+      line in ["", "\r"] -> read_message(reading)
+      legacy and content_length_header?(line) -> read_legacy_framed(line, max)
       bare_carriage_return?(line) -> {:halt, :carriage_return}
-      true -> line |> without_line_end() |> decode(max) |> or_halt()
+      true -> line |> without_line_end() |> decode(max) |> or_halt(legacy)
     end
   end
 
+  defp legacy?(%{legacy: legacy}), do: legacy
+
   # A line the reader placed and holds whole, refused only for what it carries, is answered
-  # and the next line read: its framing was never in doubt.
-  defp or_halt({:error, {kind, _, _, _}} = refused) when kind == :value_count, do: refused
-  defp or_halt({:error, {:host_fault, _id}} = refused), do: refused
-  defp or_halt({:error, reason}), do: {:halt, reason}
-  defp or_halt(decoded), do: decoded
+  # and the next line read: its framing was never in doubt. With the length mode off no
+  # line's framing is in doubt.
+  defp or_halt({:error, {kind, _, _, _}} = refused, _legacy) when kind == :value_count,
+    do: refused
+
+  defp or_halt({:error, {:host_fault, _id}} = refused, _legacy), do: refused
+  defp or_halt({:error, _reason} = refused, false), do: refused
+  defp or_halt({:error, reason}, true), do: {:halt, reason}
+  defp or_halt(decoded, _legacy), do: decoded
 
   defp without_line_end(line) do
     if String.ends_with?(line, "\r"),
