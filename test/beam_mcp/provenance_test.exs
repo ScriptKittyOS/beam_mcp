@@ -288,8 +288,13 @@ defmodule BeamMCP.ProvenanceTest do
     refute before_the_tag_check =~ "release_commit"
     assert length(after_it) >= 3
 
+    # From 1.1.0 each also steps into the page's own directory first (see the test on
+    # where the blocks run), and the signature block fetches its documents before it takes
+    # the commit: the commit is still taken in the same command, before the check.
     for command <- after_it do
-      assert command =~ ~r/\Ac=\$\(release_commit "\$v"\) (?:\\\n +)?&& /, command
+      assert command =~ ~r/\Acd "\$\{s:\?\}" && /, command
+      [head, _] = String.split(command, "gh attestation verify", parts: 2)
+      assert head =~ ~r/&& c=\$\(release_commit "\$v"\) (?:\\\n +)?&& /, command
       assert command =~ ~s(--source-ref "refs/tags/v${v}" --source-digest "$c"), command
     end
 
@@ -342,6 +347,7 @@ defmodule BeamMCP.ProvenanceTest do
       g="$g1|$g2"
       printf '#!/bin/sh\nexec gpg -u %s "$@"\n' "$b" > "$1/two"; chmod +x "$1/two"
       git init -q r >/dev/null 2>&1 && cd r || exit 2
+      r=$PWD
       git config user.name probe; git config user.email probe@example.invalid
       printf 'defmodule M do\n  def project do\n    [\n      app: :beam_mcp,\n    ]\n  end\nend\n' > mix.exs
       git add mix.exs; git commit -q -m one
@@ -468,6 +474,12 @@ defmodule BeamMCP.ProvenanceTest do
                note
       end
 
+      # It was started in a clone of the kind a fork could carry: a link under every name a
+      # block writes, and a tool of its own. Nothing was written through the links, and the
+      # clone's tool did not run (until 1.1.0 every block wrote its files there).
+      assert good.through_links == [], note
+      refute Enum.any?(good.ran, &(&1 =~ "the clone's")), note
+
       no_check = run_block(block, type, shell, verify: "no")
       assert no_check.tool == [], note
       assert no_check.documents == [], note
@@ -520,7 +532,7 @@ defmodule BeamMCP.ProvenanceTest do
 
           for {line, i} <- Enum.with_index(good.tool, 1) do
             assert line =~
-                     ~r{\Aelixir tools/release_signature\.exs verify /\S+/work/#{@package}-#{Regex.escape(v)}\.tar /\S+/work/signature-#{i}\.statement\.json --package #{@package} --version #{Regex.escape(v)} --attested\z},
+                     ~r{\Aelixir tools/release_signature\.exs verify /\S+/\.release-check\.test/#{@package}-#{Regex.escape(v)}\.tar /\S+/\.release-check\.test/signature-#{i}\.statement\.json --package #{@package} --version #{Regex.escape(v)} --attested\z},
                    note
           end
 
@@ -614,7 +626,7 @@ defmodule BeamMCP.ProvenanceTest do
     assert [verify, statement] = lines
 
     assert verify =~
-             ~r/\A\(cd "\$tool" && elixir tools\/release_signature\.exs verify "\$OLDPWD\//,
+             ~r/\A\(cd "\$tool" && elixir tools\/release_signature\.exs verify "\$s\//,
            verify
 
     # The `statement` line stands in a block of its own, which a reader may run in a shell
@@ -622,7 +634,7 @@ defmodule BeamMCP.ProvenanceTest do
     # the tool of the clone would run. `${tool:?}` ends the line there instead. A first cut
     # of this test took either spelling on either line.
     assert statement =~
-             ~r/\A\(cd "\$\{tool:\?\}" && elixir tools\/release_signature\.exs statement "\$OLDPWD\//,
+             ~r/\A\(cd "\$\{tool:\?\}" && elixir tools\/release_signature\.exs statement "\$\{s:\?\}\//,
            statement
   end
 
@@ -630,11 +642,213 @@ defmodule BeamMCP.ProvenanceTest do
   # the reader's home, whatever its verdict, and the page gives one command that removes
   # them all.
   # The two spellings are held together here: a first cut removed the last one alone.
-  test "the directories the signature block makes are the ones the page says to remove" do
+  test "the directories the blocks make are the ones the page says to remove" do
     page = File.read!(@page)
-    assert page =~ ~S[tool=$(mktemp -d "$HOME/.release-check.XXXXXX")]
-    assert page =~ ~S[`rm -r "$HOME"/.release-check.*`]
+    assert page =~ ~S[s=$(mktemp -d "$HOME/.release-check.XXXXXX") && cd "$s"]
+    assert page =~ ~S[tool=$(mktemp -d "${s:?}/tool.XXXXXX")]
+    assert page =~ ~S[`rm -rf "$HOME"/.release-check.*`]
     refute page =~ ~S[rm -r "${tool:?}"]
+  end
+
+  # Every block runs in the directory the first one made, and reads only the repository the
+  # tag block made there: a clone the reader has (a fork, another branch, a tree someone else
+  # wrote to) is not where any block writes, and its `.git/config`, which git obeys for any
+  # command run in it, is never read. So every command line of a block, outside a function's
+  # body and a line's continuation, steps into `$s` first, or into the tool's directory, and
+  # every git command names its repository. Two lines are let be: the one at the top that
+  # describes what CI and the publisher run, in the repository they release from, and the tag
+  # check's verdict, which writes nothing and reads only the page's repository.
+  test "every block steps into the directory the first one made, and git reads only the page's repository" do
+    blocks =
+      Regex.scan(~r/^```sh\n((?:(?!```)[^\n]*\n)*)```$/m, File.read!(@page),
+        capture: :all_but_first
+      )
+
+    commands =
+      for [block] <- blocks,
+          {line, continued?, in_function?} <- lines_of(block),
+          not continued?,
+          not in_function?,
+          not (line =~ ~r/\A[a-z]+=('[^']*'|"\$\{s:\?\}\/repo"|[^\s$'"]*)\z/),
+          not (line =~ ~r/\A[a-z_]+\(\) \{\z/),
+          line != "tools/release_tarball.sh v0.11.0 beam_mcp-0.11.0.tar",
+          not String.starts_with?(line, ~S[c=$(release_commit "$v") && echo "v${v}: signed]),
+          do: line
+
+    assert length(commands) >= 8
+
+    for line <- commands do
+      assert line =~
+               ~r/\A(cd "\$\{s:\?\}" && |\(cd "\$\{tool:\?\}" && |s=\$\(mktemp -d "\$HOME\/\.release-check\.XXXXXX"\) && cd "\$s" )/,
+             line
+    end
+
+    for [block] <- blocks,
+        line <- String.split(block, "\n"),
+        [_, word] <- Regex.scan(~r/\bgit (\S+)/, line) do
+      assert word == "-C" or line =~ ~r/git init -q "\$r"/, line
+    end
+  end
+
+  # Each line of a block, with whether it continues the line before and whether it lies in a
+  # function's body.
+  defp lines_of(block) do
+    {lines, _, _} =
+      block
+      |> String.split("\n", trim: true)
+      |> Enum.reduce({[], false, false}, fn line, {acc, continued?, in_function?} ->
+        opens? = line =~ ~r/\A[a-z_]+\(\) \{\z/
+        closes? = line == "}"
+        entry = {line, continued?, in_function?}
+        {[entry | acc], String.ends_with?(line, "\\"), (in_function? or opens?) and not closes?}
+      end)
+
+    Enum.reverse(lines)
+  end
+
+  # The rebuild blocks, run as written, under bash and under sh: the tree built and the
+  # script that builds it are the commit the tag check printed, checked out in the page's
+  # own repository, and nothing in the clone the reader started from is run or written.
+  # Until 1.1.0 the block ran `tools/release_tarball.sh` as the clone had it (a review ran
+  # it in a clone whose script differed, and that script built the tarball).
+  test "the page's rebuild blocks, run: the checked commit's script builds, from the page's repository" do
+    blocks =
+      for [block] <-
+            Regex.scan(~r/^```sh\n((?:(?!```)[^\n]*\n)*)```$/m, File.read!(@page),
+              capture: :all_but_first
+            ),
+          block =~ "release_tarball.sh",
+          block =~ ~s("$c"),
+          do: block
+
+    assert length(blocks) == 2
+
+    for block <- blocks, shell <- ["bash", "sh"] do
+      note = "#{shell}:\n#{block}"
+
+      v =
+        case Regex.run(~r/^v=(\S+)$/m, block) do
+          [_, v] -> v
+          nil -> "9.9.9"
+        end
+
+      hex =
+        case Regex.run(~r/RELEASE_HEX=(\S+)/, block) do
+          [_, hex] -> hex
+          nil -> ""
+        end
+
+      good = run_rebuild(block, shell, tag: "ok")
+
+      assert good.scripts == [
+               "the checked commit's script: #{good.commit} #{good.s}/rebuilt-#{v}.tar, from the page's repository, RELEASE_HEX=#{hex}"
+             ],
+             note
+
+      if hex != "" do
+        # Into a MIX_HOME of the page's own: a version manager keeps one Hex for each
+        # Elixir, and a first cut replaced the reader's (measured, asdf).
+        assert good.mix == [
+                 "mix local.hex #{hex} --force, in the page's repository, MIX_HOME in the page's directory"
+               ],
+               note
+      else
+        assert good.mix == [], note
+      end
+
+      assert good.through_links == [], note
+
+      none = run_rebuild(block, shell, tag: "no")
+      assert none.scripts == [] and none.mix == [], note
+      assert none.through_links == [], note
+    end
+  end
+
+  defp run_rebuild(block, shell, opts) do
+    dir = BeamMCP.TestTmp.dir!("page-rebuild")
+    s = Path.join([dir, "home", ".release-check.test"])
+    r = Path.join(s, "repo")
+    for sub <- ["bin", "work", "victim"], do: File.mkdir_p!(Path.join(dir, sub))
+    File.mkdir_p!(r)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    script = fn who ->
+      "#!/bin/sh\necho \"#{who}: $1 $2, from $(if [ \"$(pwd -P)\" = \"$(cd \"$REPO\" && pwd -P)\" ]; then echo \"the page's repository\"; else pwd -P; fi), RELEASE_HEX=${RELEASE_HEX:-}\" >> \"$LOG\"\n"
+    end
+
+    git = fn args ->
+      {out, 0} =
+        System.cmd(
+          "git",
+          ["-c", "user.name=p", "-c", "user.email=p@example.invalid"] ++
+            ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"] ++ args,
+          cd: r,
+          stderr_to_stdout: true,
+          env: [
+            {"GIT_CONFIG_GLOBAL", "/dev/null"},
+            {"GIT_CONFIG_SYSTEM", "/dev/null"},
+            {"GIT_CEILING_DIRECTORIES", dir}
+          ]
+        )
+
+      String.trim(out)
+    end
+
+    tool = Path.join([r, "tools", "release_tarball.sh"])
+    git.(["init", "-q", "."])
+    File.mkdir_p!(Path.dirname(tool))
+    File.write!(tool, script.("the checked commit's script"))
+    File.chmod!(tool, 0o755)
+    git.(["add", "-A"])
+    git.(["commit", "-q", "-m", "checked"])
+    commit = git.(["rev-parse", "HEAD"])
+    File.write!(tool, script.("HEAD's script"))
+    git.(["commit", "-q", "-am", "head"])
+
+    # The clone the reader starts from: its own script, and a link under the name the block
+    # writes.
+    clone_tool = Path.join([dir, "work", "tools", "release_tarball.sh"])
+    File.mkdir_p!(Path.dirname(clone_tool))
+    File.write!(clone_tool, script.("the clone's script"))
+    File.chmod!(clone_tool, 0o755)
+
+    for name <- ["rebuilt-9.9.9.tar", "rebuilt-0.13.0.tar"],
+        do: File.ln_s!(Path.join([dir, "victim", name]), Path.join([dir, "work", name]))
+
+    File.write!(Path.join([dir, "bin", "mix"]), ~S"""
+    #!/bin/sh
+    if [ "$(pwd -P)" = "$(cd "$REPO" && pwd -P)" ]; then w="the page's repository"; else w=$(pwd -P); fi
+    case "${MIX_HOME:-}" in "$HOME"/.release-check.test/*) m="MIX_HOME in the page's directory" ;; *) m="MIX_HOME ${MIX_HOME:-unset}" ;; esac
+    echo "mix $*, in $w, $m" >> "$LOG"
+    """)
+
+    File.chmod!(Path.join([dir, "bin", "mix"]), 0o755)
+    File.write!(Path.join(dir, "block.sh"), block)
+
+    harness = ~S"""
+    cd "$1/work" || exit 2
+    PATH="$1/bin:$PATH"; LOG="$1/log"; HOME="$1/home"; GIT_CEILING_DIRECTORIES="$1"
+    GIT_CONFIG_GLOBAL=/dev/null; GIT_CONFIG_SYSTEM=/dev/null
+    export PATH LOG HOME GIT_CEILING_DIRECTORIES GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM REPO
+    : > "$LOG"
+    v=9.9.9
+    s="$HOME/.release-check.test"; r="$s/repo"
+    release_commit() { [ "$TAG" = ok ] && echo "$COMMIT"; }
+    . "$1/block.sh" > "$1/out" 2>&1
+    exit 0
+    """
+
+    env = [{"TAG", opts[:tag]}, {"COMMIT", commit}, {"REPO", r}]
+    {_, 0} = System.cmd(shell, ["-c", harness, shell, dir], env: env, stderr_to_stdout: true)
+    log = dir |> Path.join("log") |> File.read!() |> String.split("\n", trim: true)
+
+    %{
+      s: s,
+      commit: commit,
+      scripts: Enum.filter(log, &(&1 =~ "script:")),
+      mix: Enum.filter(log, &String.starts_with?(&1, "mix ")),
+      through_links: File.ls!(Path.join(dir, "victim"))
+    }
   end
 
   defp kind(block) do
@@ -669,9 +883,7 @@ defmodule BeamMCP.ProvenanceTest do
   # A clone in `dir/work` of three commits: one with no tool, one whose tool and key are
   # "checked", and HEAD with its own; then an edited tool and one more key in the working
   # tree. Answers the first two commits.
-  defp planted_clone(dir) do
-    work = Path.join(dir, "work")
-
+  defp planted_clone(dir, work) do
     git = fn args ->
       {out, 0} =
         System.cmd(
@@ -732,8 +944,22 @@ defmodule BeamMCP.ProvenanceTest do
   # `tool_commit: :without` has it name the commit with no tool.
   defp run_block(block, type, shell, opts) do
     dir = BeamMCP.TestTmp.dir!("page-block")
-    for sub <- ["bin", "work"], do: File.mkdir_p!(Path.join(dir, sub))
+    s = Path.join([dir, "home", ".release-check.test"])
+    for sub <- ["bin", "work", "victim"], do: File.mkdir_p!(Path.join(dir, sub))
+    File.mkdir_p!(Path.join(s, "repo"))
     on_exit(fn -> File.rm_rf!(dir) end)
+
+    # The clone the reader starts from, of the kind a fork could carry: a tool of its own, and
+    # a link under every name a block writes.
+    File.mkdir_p!(Path.join([dir, "work", "tools"]))
+    File.write!(Path.join([dir, "work", "tools", "release_signature.exs"]), "the clone's tool\n")
+    File.mkdir_p!(Path.join([dir, "work", "release-keys"]))
+
+    for name <-
+          ["#{@package}-9.9.9.tar", "#{@package}-9.9.9.cdx.json", "sbom.bundle.jsonl"] ++
+            ["signature.bundle.jsonl", "signature-1.statement.json", "statement.txt"],
+        do: File.ln_s!(Path.join([dir, "victim", name]), Path.join([dir, "work", name]))
+
     commit = "0123456789abcdef0123456789abcdef01234567"
     tool_release = tool_release(block)
 
@@ -797,9 +1023,9 @@ defmodule BeamMCP.ProvenanceTest do
     cd "$1/work" || exit 2
     PATH="$1/bin:$PATH"; LOG="$1/log"; PLANT="$1"; GIT_CEILING_DIRECTORIES="$1"; HOME="$1/home"
     export PATH LOG PLANT GIT_CEILING_DIRECTORIES HOME
-    mkdir "$HOME" || exit 2
     : > "$LOG"
     v=9.9.9
+    s="$HOME/.release-check.test"; r="$s/repo"
     release_commit() {
       echo "release_commit $1" >> "$LOG"
       if [ "$1" = "$TOOL_RELEASE" ]; then [ "$TOOL_TAG" = ok ] && echo "$TOOL_COMMIT"
@@ -809,9 +1035,14 @@ defmodule BeamMCP.ProvenanceTest do
     exit 0
     """
 
-    env = [{"COMMIT", commit}, {"TOOL_RELEASE", tool_release} | planted(opts, planted_clone(dir))]
+    env = [
+      {"COMMIT", commit},
+      {"TOOL_RELEASE", tool_release}
+      | planted(opts, planted_clone(dir, Path.join(s, "repo")))
+    ]
+
     # The tarball an earlier block fetched: gh names its download by the tarball's digest.
-    File.write!(Path.join([dir, "work", "#{@package}-9.9.9.tar"]), "planted\n")
+    File.write!(Path.join(s, "#{@package}-9.9.9.tar"), "planted\n")
     {out, 0} = System.cmd(shell, ["-c", harness, shell, dir], env: env, stderr_to_stdout: true)
     log = dir |> Path.join("log") |> File.read!() |> String.split("\n", trim: true)
 
@@ -823,13 +1054,14 @@ defmodule BeamMCP.ProvenanceTest do
       checked: Enum.filter(log, &String.starts_with?(&1, "gh attestation verify ")),
       tool: Enum.filter(log, &String.starts_with?(&1, "elixir ")),
       ran: for("ran " <> what <- log, do: what),
-      bundle_left: File.exists?(Path.join([dir, "work", "sbom.bundle.jsonl"])),
+      bundle_left: File.exists?(Path.join(s, "sbom.bundle.jsonl")),
+      through_links: File.ls!(Path.join(dir, "victim")),
       tool_release: tool_release,
       documents:
         for(
-          name <- File.ls!(Path.join(dir, "work")),
+          name <- File.ls!(s),
           name =~ ~r/\.cdx\.json$/,
-          do: {name, File.read!(Path.join([dir, "work", name]))}
+          do: {name, File.read!(Path.join(s, name))}
         )
     }
   end

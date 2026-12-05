@@ -54,11 +54,18 @@ failure, not as a pass.
 
 ```sh
 v=0.11.0
-curl -fsSLO "https://repo.hex.pm/tarballs/beam_mcp-${v}.tar"
-gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp \
-  --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml \
-  --source-ref "refs/tags/v${v}"
+s=$(mktemp -d "$HOME/.release-check.XXXXXX") && cd "$s" \
+  && curl -fsSLO "https://repo.hex.pm/tarballs/beam_mcp-${v}.tar" \
+  && gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp \
+       --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml \
+       --source-ref "refs/tags/v${v}"
 ```
+
+The first line makes a directory of its own under your home directory, `$s`, and every block
+on this page runs there: each starts by stepping into it, and every file a block writes is
+made in it. None reads, runs or writes anything in a directory you were in, or in a clone you
+had; the release signature section says why that matters. When you have finished with the
+page, `rm -rf "$HOME"/.release-check.*` removes every directory it made.
 
 `--signer-workflow` holds the attestation to this repository's provenance workflow, not merely
 to any workflow in the repository. `--source-ref` holds it to the run on the release's own
@@ -92,24 +99,25 @@ EB19 574E 7D29 DA1C FF68  9BF0 E134 CB4A 761F 7132   from v1.1.0 (ECDSA P-384)
 C771 A566 5D5C F034 B41C  088F 30B6 E419 A791 420A   from v1.1.0 (ECDSA P-384)
 ```
 
-Run this in a clone of the repository (`git clone https://github.com/ScriptKittyOS/beam_mcp`),
-with `v` set to the version being checked:
+In the same shell, with `v` set to the version being checked:
 
 ```sh
 f=24FE4F05E3E8EC261462A0C782A67035D6287F15
 g='EB19574E7D29DA1CFF689BF0E134CB4A761F7132|C771A5665D5CF034B41C088F30B6E419A791420A'
-export GNUPGHOME="$(mktemp -d)"
-curl -fsSL https://github.com/HackTuah.gpg | gpg --import
-git fetch --tags origin
+r="${s:?}/repo"
+cd "${s:?}" && export GNUPGHOME="$s/gnupg" && mkdir -m 700 "$GNUPGHOME" \
+  && curl -fsSL https://github.com/HackTuah.gpg | gpg --import
+cd "${s:?}" && git init -q "$r" \
+  && git -C "$r" fetch -q --no-tags https://github.com/ScriptKittyOS/beam_mcp '+refs/tags/v*:refs/tags/v*'
 release_commit() {
   case "$1" in 0.*|1.0.*) p=${f:?} ;; *) p=${g:?} ;; esac
-  s=$(git verify-tag --raw "v$1" 2>&1) \
-    && [ "$(git cat-file tag "refs/tags/v$1" | sed -n 's/^tag //p' | head -1)" = "v$1" ] \
-    && git show "refs/tags/v$1^{commit}:mix.exs" | grep -q '^ *app: :beam_mcp,$' \
-    && [ "$(printf '%s\n' "$s" | grep -c "^\[GNUPG:\] NEWSIG")" = 1 ] \
-    && printf '%s\n' "$s" | grep -q "^\[GNUPG:\] GOODSIG " \
-    && printf '%s\n' "$s" | grep -Eq "^\[GNUPG:\] VALIDSIG .* (${p})\$" \
-    && git rev-parse --verify --quiet "refs/tags/v$1^{commit}"
+  o=$(git -C "${r:?}" verify-tag --raw "v$1" 2>&1) \
+    && [ "$(git -C "$r" cat-file tag "refs/tags/v$1" | sed -n 's/^tag //p' | head -1)" = "v$1" ] \
+    && git -C "$r" show "refs/tags/v$1^{commit}:mix.exs" | grep -q '^ *app: :beam_mcp,$' \
+    && [ "$(printf '%s\n' "$o" | grep -c "^\[GNUPG:\] NEWSIG")" = 1 ] \
+    && printf '%s\n' "$o" | grep -q "^\[GNUPG:\] GOODSIG " \
+    && printf '%s\n' "$o" | grep -Eq "^\[GNUPG:\] VALIDSIG .* (${p})\$" \
+    && git -C "$r" rev-parse --verify --quiet "refs/tags/v$1^{commit}"
 }
 c=$(release_commit "$v") && echo "v${v}: signed by its key above" || echo "v${v}: NOT VERIFIED"
 ```
@@ -120,8 +128,8 @@ from it in the same command: no attestation is checked against a tag that did no
 against the tag of another version than the one the block names, or with no commit at all.
 (A first cut of 1.0.2 set `c` with `git rev-parse` on a line of its own. When that failed,
 `gh` was handed an empty `--source-digest`; and a block that set `v` again took the commit
-of a tag nothing had checked.) The blocks below need this function, `f`, `g` and the keyring
-in the same shell, in the clone. The six. git's own status: it must have found
+of a tag nothing had checked.) The blocks below need this function, `s`, `r`, `f`, `g` and the
+keyring in the same shell. The six. git's own status: it must have found
 a signed tag and GnuPG must have passed it. The tag object's own `tag` line must be the name
 asked for: a ref named `v1.0.2` can be pointed at the signed tag object of another release,
 and the signature on that object is good. The commit the tag names must be this package's:
@@ -143,13 +151,17 @@ the ref pointed at another release's tag, and a tag signed by a second key besid
 revoked. The suite now runs this block on tags planted for each case. The
 account may publish other keys, and your own keyring holds others; `git tag -v` says "Good
 signature" for any key it knows, so it is not the check, and until 1.0.2 this page asked the
-reader to compare the fingerprint by eye. The keyring made here is a temporary directory:
+reader to compare the fingerprint by eye. The keyring is made in `$s`:
 `unset GNUPGHOME` when you have finished with this page, and not before: the blocks below
 read the key from it. (No block here carries a `#` comment: zsh allows comments in a shell that is typed into
 only when its `INTERACTIVE_COMMENTS` option is set. The test suite runs the tag check under bash and
-under sh on tags made for the test, with git and GnuPG as they are installed, and the blocks
+under sh on tags made for the test, with git and GnuPG as they are installed; the blocks
 that take a commit from it and check an attestation, under bash and under sh, with `gh`,
-`curl`, `elixir` and the tag check planted. The attestation command at the top of this page, which takes no commit
+`curl`, `elixir` and the tag check planted; and the rebuild blocks, under bash and under sh,
+with `mix` and the tag check planted and a release script in the checked commit. Each is
+started in a planted clone of the kind a fork could carry, with a release script of its own
+and a link under every name a block writes, and the test holds that nothing in it is read,
+run or written. The attestation command at the top of this page, which takes no commit
 from a tag, is run by no test. It runs none of them under zsh, and it does
 not run the OpenSSL commands or the `statement` line further down.)
 
@@ -157,7 +169,7 @@ With the tag checked, hold the attestation to the commit that tag names. `--sour
 a name, and a name can be moved; the commit is what the signed tag object fixes:
 
 ```sh
-c=$(release_commit "$v") && gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp \
+cd "${s:?}" && c=$(release_commit "$v") && gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp \
   --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml \
   --source-ref "refs/tags/v${v}" --source-digest "$c"
 ```
@@ -190,7 +202,7 @@ not read the `tools: :optional` entry in `mix.exs`, so the script rewrote that o
 form and the script reads the tree exactly as tagged.
 
 ```sh
-c=$(release_commit "$v") \
+cd "${s:?}" && c=$(release_commit "$v") \
   && d=$(sha256sum "beam_mcp-${v}.tar" | cut -d' ' -f1) \
   && gh attestation download "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp \
        --predicate-type https://cyclonedx.org/bom \
@@ -226,9 +238,16 @@ binds it to the package is the attestation over the tarball's digest.
 Trust nothing above; build it:
 
 ```sh
-git clone https://github.com/ScriptKittyOS/beam_mcp && cd beam_mcp
-tools/release_tarball.sh "v${v}" "rebuilt-${v}.tar"
+cd "${s:?}" && c=$(release_commit "$v") \
+  && git -C "$r" -c advice.detachedHead=false checkout -q --detach "$c" \
+  && (cd "$r" && tools/release_tarball.sh "$c" "$s/rebuilt-${v}.tar")
 ```
+
+The tree it builds and the script that builds it are the commit the signed tag names,
+checked out in `$r`, the repository the tag block made: what you had checked out anywhere is
+not read. (Until 1.1.0 this block ran `tools/release_tarball.sh` as a clone had it, and then
+the tag's build code: in a fork, or on another branch, a script nobody had checked built the
+tarball and printed its checksum.)
 
 It prints the tarball's sha256, which is the package checksum hex.pm shows. The script needs Elixir, Erlang, the Hex that `tools/hex-version` names, bash, git and
 `sha256sum` or `shasum`, and it refuses any other Hex with the command that installs the right
@@ -249,11 +268,18 @@ A release reproduces byte for byte only under the Hex that built it:
 | from 1.0.0 | Hex 2.7.0 |
 
 ```sh
-mix local.hex 2.5.3 --force
-RELEASE_HEX=2.5.3 tools/release_tarball.sh v0.13.0 rebuilt-0.13.0.tar
+v=0.13.0
+cd "${s:?}" && c=$(release_commit "$v") \
+  && git -C "$r" -c advice.detachedHead=false checkout -q --detach "$c" \
+  && (cd "$r" && export MIX_HOME="$s/mix" && mix local.hex 2.5.3 --force \
+       && RELEASE_HEX=2.5.3 tools/release_tarball.sh "$c" "$s/rebuilt-${v}.tar")
 ```
 
-Run `mix local.hex` from inside the clone: a version manager keeps one Hex for each Elixir.
+`mix local.hex` runs in `$r`, after the checkout, so the Elixir it installs for is the one
+the release's `.tool-versions` names; and it installs into `$s/mix`, not into that Elixir's
+own home. A version manager keeps one Hex for each Elixir, and without the `MIX_HOME` line
+this block replaced the reader's Hex for that Elixir: the next rebuild of a current release
+then refused to build, asking for the Hex it had before (measured, asdf, Elixir 1.18.4).
 
 The canonical bytes assume ASCII file names: a non-ASCII name is encoded by the machine's locale, and a test
 holds every packaged name to ASCII.
@@ -339,25 +365,25 @@ an OTP whose `:crypto` links OpenSSL 3.5 or later, OTP 28.1 and up):
 v=1.0.0
 w=1.0.2
 t=https://github.com/ScriptKittyOS/beam_mcp/blob/main/docs/provenance.md#the-release-signature
-curl -fsSLO "https://repo.hex.pm/tarballs/beam_mcp-${v}.tar"
-d=$(sha256sum "beam_mcp-${v}.tar" | cut -d' ' -f1)
-gh api "repos/ScriptKittyOS/beam_mcp/attestations/sha256:${d}?per_page=100" --jq '.attestations[].bundle | tojson' \
-  | jq -c --arg t "$t" 'select(.dsseEnvelope.payload | @base64d | fromjson | .predicateType == $t)' \
-  > signature.bundle.jsonl
 signatures_checked() {
   i=0
-  tool=$(mktemp -d "$HOME/.release-check.XXXXXX") \
-    && git archive "$k" tools/release_signature.exs tools/release_signature.lock release-keys | tar -x -C "$tool" \
+  tool=$(mktemp -d "${s:?}/tool.XXXXXX") \
+    && git -C "$r" archive "$k" tools/release_signature.exs tools/release_signature.lock release-keys | tar -x -C "$tool" \
     && [ -f "$tool/tools/release_signature.exs" ] || return 1
   while IFS= read -r bundle; do
     i=$((i + 1))
-    printf '%s' "$bundle" | jq -r '.dsseEnvelope.payload' | base64 -d > "signature-${i}.statement.json"
-    (cd "$tool" && elixir tools/release_signature.exs verify "$OLDPWD/beam_mcp-${v}.tar" \
-      "$OLDPWD/signature-${i}.statement.json" --package beam_mcp --version "${v}" --attested) < /dev/null || return 1
-  done < signature.bundle.jsonl
+    printf '%s' "$bundle" | jq -r '.dsseEnvelope.payload' | base64 -d > "$s/signature-${i}.statement.json"
+    (cd "$tool" && elixir tools/release_signature.exs verify "$s/beam_mcp-${v}.tar" \
+      "$s/signature-${i}.statement.json" --package beam_mcp --version "${v}" --attested) < /dev/null || return 1
+  done < "$s/signature.bundle.jsonl"
   [ "$i" -gt 0 ]
 }
-c=$(release_commit "$v") && k=$(release_commit "$w") \
+cd "${s:?}" && curl -fsSLO "https://repo.hex.pm/tarballs/beam_mcp-${v}.tar" \
+  && d=$(sha256sum "beam_mcp-${v}.tar" | cut -d' ' -f1) \
+  && gh api "repos/ScriptKittyOS/beam_mcp/attestations/sha256:${d}?per_page=100" --jq '.attestations[].bundle | tojson' \
+  | jq -c --arg t "$t" 'select(.dsseEnvelope.payload | @base64d | fromjson | .predicateType == $t)' \
+  > signature.bundle.jsonl \
+  && c=$(release_commit "$v") && k=$(release_commit "$w") \
   && gh attestation verify "beam_mcp-${v}.tar" --repo ScriptKittyOS/beam_mcp --bundle signature.bundle.jsonl \
        --predicate-type "$t" --signer-workflow ScriptKittyOS/beam_mcp/.github/workflows/provenance.yml \
        --source-ref "refs/tags/v${v}" --source-digest "$c" \
@@ -372,16 +398,16 @@ there is no document to check. (A first cut left the loop with `break`, whose st
 and asked for the first 30 attestations where the workflow asks for 100.)
 
 The tool that does the checking, its lock and the keys in `release-keys/` are taken out of
-the commit `$k`, into a directory made for it under your home directory, and run with that
-directory as the current one. `$k` is the commit of the
+the commit `$k`, into a directory made for it in `$s`, and run with that directory as the
+current one. `$k` is the commit of the
 release `$w`, and it comes from `release_commit` as `$c` does: a tag that names the version,
-signed by its key above. What is checked out is not run, and it is not where the tool runs
-either: Erlang looks for code in the current directory before its own libraries, and run
-from the clone, the extracted tool loaded and ran a `crypto.beam` or a `json.beam` that lay
+signed by its key above. What a clone of yours has checked out is not run, and the clone is
+not where the tool runs either: Erlang looks for code in the current directory before its own
+libraries, and run from a clone, the extracted tool loaded and ran a `crypto.beam` or a `json.beam` that lay
 at the clone's root, before it had checked anything (a last review; measured, each of the
 two, and neither when the tool runs from its own directory). So the block steps into the
 tool's directory for each run and hands it the tarball and the document by their full
-paths. The directory is under your home directory and not under the temporary directory
+paths. The directory is under your home directory (`$s` is) and not under the temporary directory
 that the machine's accounts share: a version manager such as asdf chooses the `elixir` it
 runs from a `.tool-versions` file in the current directory or in any directory above it,
 and with the tool's directory made under `/tmp`, a `.tool-versions` that another account
@@ -392,8 +418,8 @@ home under `/tmp` in a container, say), such a file is above the tool's director
 (measured). The `elixir` a version manager runs there is the one your home directory
 sets, not the one this repository's `.tool-versions` names; with none set, asdf runs
 nothing and the verdict is `NOT VERIFIED` (measured, asdf 0.18.0). Every run of the block
-that gets as far as the tool makes a new directory, whatever its verdict: when you have
-finished with this page, remove them all with `rm -r "$HOME"/.release-check.*`. A clone can be on any branch, or
+that gets as far as the tool makes a new directory in `$s`, whatever its verdict, and
+`rm -rf "$HOME"/.release-check.*` removes them with the rest. A clone can be on any branch, or
 be a fork that carries this project's signed tags, and until 1.0.2 this block ran
 `tools/release_signature.exs` and read `release-keys/` as the working tree had them: the tag
 check and the attestation check passed on the genuine release, and then a script nobody had
@@ -406,12 +432,16 @@ first bundle of the file, whichever `gh attestation verify` had passed, and had 
 '.predicate'` take the document out: jq keeps the last of two equal keys and says nothing,
 so the tool, which refuses a document that repeats a key, was handed one that no longer did.
 
-That care is taken for the tool and the keys of this block, and for nothing else on this
-page. The rebuild further up runs `tools/release_tarball.sh` as it is checked out, and then
-the build code of the tag; and every block writes its files, under fixed names, into the
-directory it is run in, through any link that lies there under one of those names (a last
-review; measured, both). So run this page in a fresh clone made from the URL above, and
-not in a fork or in a tree that anyone else has written to.
+Until 1.1.0 that care was taken for the tool and the keys of this block alone. The rebuild
+ran `tools/release_tarball.sh` as the clone had it, and then the build code of the tag; and
+every block wrote its files, under fixed names, into the clone it was run in, through any
+link that lay there under one of those names (a review; measured, both). From 1.1.0 every
+block runs in `$s`, which the first block made empty, and the tag check, the rebuild and
+this block read the repository the tag block made in `$s/repo` from the project's URL. A
+clone you have, on any branch, a fork, or a tree others have written to, is not read or
+written, and its `.git/config`, which git obeys for every command run in it, is not read
+either. The repository in `$s/repo` is trusted only as far as its tags pass the check: a tag
+that does not pass gives no commit, and a block given no commit checks nothing.
 
 `gh attestation verify` checks who attested the document: this repository's provenance workflow,
 on the release's tag at the commit the signed tag names, through Sigstore. `0.13.0` was signed
@@ -438,10 +468,10 @@ published signer and not by the tree being released. Any FIPS 204 or FIPS 186-5 
 can do the same check. For example, OpenSSL 3.5 checks the ML-DSA-87 signature:
 
 ```sh
-jq -j .predicate.statement signature-1.statement.json > statement.txt
-jq -r .predicate.signatures.mldsa87.signature signature-1.statement.json | base64 -d > mldsa87.sig
-openssl pkeyutl -verify -pubin -inkey "${tool:?}/release-keys/mldsa87-0b9dc2c7615418b6.pem" \
-  -rawin -in statement.txt -sigfile mldsa87.sig
+cd "${s:?}" && jq -j .predicate.statement signature-1.statement.json > statement.txt \
+  && jq -r .predicate.signatures.mldsa87.signature signature-1.statement.json | base64 -d > mldsa87.sig \
+  && openssl pkeyutl -verify -pubin -inkey "${tool:?}/release-keys/mldsa87-0b9dc2c7615418b6.pem" \
+       -rawin -in statement.txt -sigfile mldsa87.sig
 ```
 
 `$tool` is the directory the block above filled from the checked commit, so the key is that
@@ -452,7 +482,7 @@ That checks the signature over `statement.txt`, and says nothing yet about the t
 the two together before relying on it:
 
 ```sh
-(cd "${tool:?}" && elixir tools/release_signature.exs statement "$OLDPWD/beam_mcp-${v}.tar" --against "$OLDPWD/statement.txt")
+(cd "${tool:?}" && elixir tools/release_signature.exs statement "${s:?}/beam_mcp-${v}.tar" --against "$s/statement.txt")
 ```
 
 It exits 0 only when `statement.txt` names the tarball's SHA-256 and SHA-512 and the tarball's

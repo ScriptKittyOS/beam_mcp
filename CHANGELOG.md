@@ -92,6 +92,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The verification page's blocks run in a directory of their own, and read no clone.**
+  The first block makes a directory under your home (`mktemp -d "$HOME/.release-check.XXXXXX"`)
+  and every block runs there; the tag check reads a repository the page makes in it and
+  fetches from the project's URL. The rebuild checks out the commit the signed tag names and
+  runs that commit's own `tools/release_tarball.sh`, where it ran the clone's; the release
+  signature tool is extracted from its checked commit into the same directory. A clone you
+  have (a fork, another branch, a tree others have written to) is not read, run or written,
+  where before the rebuild ran its script and every block wrote its files into it under fixed
+  names. The block that rebuilds an old release installs its Hex in that directory instead of
+  replacing your Elixir's. Measured: every block of `docs/provenance.md` run as written against the
+  published 1.0.2, under bash and under sh, from a directory with a link under every name a
+  block writes; nothing was written through them, and both rebuilds give hex.pm's checksum.
+  How to tell whether you are affected: if you kept a clone for checking releases, the page no
+  longer uses it; remove the directories with `rm -rf "$HOME"/.release-check.*`.
+
 - **A body whose `content-length` is over the cap is refused before any of it is read.**
   `413` / `-32600` with `connection: close`, as before, but after every other check and
   before the first read, on both protocols: where 1.0.2 read the cap over HTTP/1 and up to the
