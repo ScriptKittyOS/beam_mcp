@@ -242,7 +242,12 @@ defmodule BeamMCP.RefusalEventTest do
       conn = call(~s({"digits":"#{String.duplicate("7", 200_000)}"}), name)
       assert conn.status == 200
       assert_receive {:refused, measurements, %{class: :pattern_cost, tool: :echo} = metadata}
-      refute inspect({measurements, metadata}) =~ "7777"
+      # The argument is digits, so it is looked for by shape, not by text: a timestamp or the
+      # server's unique name can carry "7777" by chance (one CI run's monotonic_time did). The
+      # event is exactly these fields, and none of them can carry the argument.
+      assert metadata == %{server_name: name, tool: :echo, class: :pattern_cost}
+      assert [:monotonic_time, :system_time] = measurements |> Map.keys() |> Enum.sort()
+      assert Enum.all?(Map.values(measurements), &is_integer/1)
     end
 
     test "a fault in the host's code is not a refusal: no event", %{name: name} do
