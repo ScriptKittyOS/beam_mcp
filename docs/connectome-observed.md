@@ -24,7 +24,7 @@ shape `:telemetry.span/3` gives them, from one private site in `BeamMCP.Server`
 
 `server_name` is the string given to `BeamMCP.Server.new/1`; `tool` is the catalog's atom.
 **No argument, result or header bytes are in any measurement or metadata that the package
-writes.** A call the schema refuses is not a dispatch and emits nothing. `:exception` is
+writes.** A call the schema refuses is not a dispatch and emits none of these (it emits the refusal event, [`telemetry.md`](telemetry.md)). `:exception` is
 `span/3`'s shape with one difference: the BEAM puts a call's argument list in the top frame
 of a `function_clause` or a BIF error's stacktrace, so the frames in the event carry the
 arity in that position and never the list, and a frame's location keeps file and line

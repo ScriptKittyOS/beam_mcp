@@ -1124,6 +1124,11 @@ defmodule BeamMCP.Server do
         dispatch(state, spec, args)
 
       {:error, reason} ->
+        BeamMCP.Refusal.emit(
+          if(Schema.pattern_cost?(reason), do: :pattern_cost, else: :arguments),
+          %{server_name: state.server_name, tool: spec.name}
+        )
+
         {:error,
          %{"tool" => Atom.to_string(spec.name), "reason" => "invalid arguments: #{reason}"}}
     end

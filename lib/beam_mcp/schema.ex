@@ -619,6 +619,17 @@ defmodule BeamMCP.Schema do
   # value is valid UTF-8, since the decoder refused anything else.
   defp code_points(string), do: for(<<_::utf8 <- string>>, reduce: 0, do: (n -> n + 1))
 
+  # How a refusal for a pattern check's cost ends, and the test of a reason for one: by its
+  # end, which this module writes, and not by its start, which names the client's path.
+  @over " in the work its length allows"
+  @deep " in the memory a check may hold"
+
+  @doc false
+  def pattern_cost?(reason) when is_binary(reason),
+    do:
+      String.ends_with?(reason, "the required pattern" <> @over) or
+        String.ends_with?(reason, "the required pattern" <> @deep)
+
   defp check_pattern(_value, nil, _path), do: :ok
 
   defp check_pattern(value, pattern, path) do
@@ -627,13 +638,10 @@ defmodule BeamMCP.Schema do
         :ok
 
       :over ->
-        {:error,
-         "#{label(path)} could not be matched against the required pattern in the work its length allows"}
+        {:error, "#{label(path)} could not be matched against the required pattern" <> @over}
 
       :deep ->
-        {:error,
-         "#{label(path)} could not be matched against the required pattern " <>
-           "in the memory a check may hold"}
+        {:error, "#{label(path)} could not be matched against the required pattern" <> @deep}
 
       :nomatch ->
         {:error, "#{label(path)} does not match the required pattern"}
