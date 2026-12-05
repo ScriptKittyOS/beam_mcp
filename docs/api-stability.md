@@ -65,7 +65,7 @@ and verifier consequences are in `docs/connectome-canonical.md` and `docs/connec
 the host contract: the `BeamMCP.Catalog` behaviour, whose callbacks are entries here, the
 `Plug` contract of `BeamMCP.Transport.HTTP`, and the options the transports and the tracer
 take, documented on their modules and functions; the `:telemetry` events, their measurements
-and metadata (`docs/connectome-observed.md`); and the tracer's exit reasons, documented on
+and metadata (`docs/connectome-observed.md`, `docs/telemetry.md`; the refusal classes are an open set); and the tracer's exit reasons, documented on
 `BeamMCP.Connectome.Tracer`. **Promised by the typespecs, not by this list's names:** the
 fields of the public structs and the shapes behind the `@type`s and `@spec`s. A field renamed
 or a return shape changed leaves `Module kind name/arity` untouched, so the census does not see

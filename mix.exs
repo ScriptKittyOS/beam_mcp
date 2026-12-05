@@ -84,6 +84,7 @@ defmodule BeamMCP.MixProject do
           "docs/connectome-observed.md",
           "docs/connectome-diff.md",
           "docs/connectome-reach.md",
+          "docs/telemetry.md",
           "docs/will-not-implement.md",
           "docs/threat-model.md",
           "docs/crypto-posture.md",
@@ -108,7 +109,7 @@ defmodule BeamMCP.MixProject do
         groups_for_extras: [
           Connectome: ~r{^docs/connectome},
           Policy:
-            ~r{^(docs/(will-not-implement|threat-model|crypto-posture|fips|provenance|api-stability|architecture|assurance-case|roadmap|security-review|governance|succession)|SECURITY|UPGRADING)}
+            ~r{^(docs/(will-not-implement|threat-model|crypto-posture|fips|provenance|api-stability|architecture|assurance-case|roadmap|security-review|governance|succession|telemetry)|SECURITY|UPGRADING)}
         ]
       ]
     ]

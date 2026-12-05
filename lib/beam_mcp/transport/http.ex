@@ -485,18 +485,49 @@ if Code.ensure_loaded?(Plug) do
     # class, including whatever nobody has thought of yet -- which is the point, because the
     # inputs are attacker-chosen and the list of them is not knowable.
     defp handle(conn, opts) do
+      start = System.monotonic_time()
+
       with {:ok, body, conn} <- before_body(conn, opts),
-           {:ok, conn} <- authorize_body(conn, body, opts.authorize_body),
+           {:ok, conn} <- authorize_body(conn, body, opts.authorize_body) |> as(:authorize),
            {:ok, conn, message} <- decode(conn, body, opts),
-           {:ok, conn} <- check_headers(conn, message, opts) do
+           {:ok, conn} <- check_headers(conn, message, opts) |> as(:header) do
         dispatch(conn, message, opts)
       else
         # Every step returns the conn it was handed, and every refusal answers on THAT conn.
         # `with/else` cannot see bindings made inside the `with`, so an earlier version
         # answered on the pre-`read_body` conn and Bandit framed the next request's bytes as
         # this one's unread body. Size-dependent, so every small test passed.
-        {:refused, conn, status, payload} -> send_json(conn, status, payload)
+        {:refused, conn, status, payload, what} ->
+          refused(what, status, payload, start, opts)
+          send_json(conn, status, payload)
       end
+    end
+
+    # A refusal's class, carried with it to `handle/2`, which emits the one event for it. Each
+    # step of the request path names its class here, or at the site where one step refuses
+    # for more than one (the body read, the decoder); a site that already named one keeps it.
+    defp as({:refused, conn, status, payload}, class),
+      do: {:refused, conn, status, payload, %{class: class}}
+
+    defp as(result, _class), do: result
+
+    # A 500 is a fault in the host's code, logged as one where it happened: not a refusal of
+    # the client, and no event (BeamMCP.Refusal says why).
+    defp refused(_what, 500, _payload, _start, _opts), do: :ok
+
+    defp refused(%{class: class} = what, status, payload, start, opts) do
+      BeamMCP.Refusal.emit(
+        class,
+        %{
+          transport: :http,
+          server_name: BeamMCP.Refusal.server_name(opts.server_opts),
+          status: status,
+          code: payload["error"]["code"]
+        },
+        what
+        |> Map.take([:bytes])
+        |> Map.put(:duration, System.monotonic_time() - start)
+      )
     end
 
     # THE REQUEST PATH SPLITS AT THE BODY READ, and this function is that split rather than a
@@ -545,21 +576,24 @@ if Code.ensure_loaded?(Plug) do
     # connection is clean, and a refusal there keeps it. That is pinned in both directions.
     defp before_body(conn, opts) do
       result =
-        with {:ok, conn} <- check_origin(conn, opts.allowed_origins),
-             {:ok, conn} <- check_method(conn),
-             {:ok, conn} <- check_length_declared(conn),
-             {:ok, conn} <- check_content_coding(conn),
-             {:ok, conn} <- check_content_type(conn),
-             {:ok, conn} <- check_one_line_each(conn),
-             {:ok, conn} <- check_header_text(conn),
+        with {:ok, conn} <- check_origin(conn, opts.allowed_origins) |> as(:origin),
+             {:ok, conn} <- check_method(conn) |> as(:method),
+             {:ok, conn} <- check_length_declared(conn) |> as(:framing),
+             {:ok, conn} <- check_content_coding(conn) |> as(:content_coding),
+             {:ok, conn} <- check_content_type(conn) |> as(:content_type),
+             {:ok, conn} <- check_one_line_each(conn) |> as(:header),
+             {:ok, conn} <- check_header_text(conn) |> as(:header),
              conn = one_spelling(conn),
-             {:ok, conn} <- authorize(conn, opts.authorize) do
+             {:ok, conn} <- authorize(conn, opts.authorize) |> as(:authorize) do
           read_body_bounded(conn, opts.read_timeout, opts.connection_timeout)
         end
 
       case result do
-        {:refused, conn, status, payload} -> {:refused, close_after(conn), status, payload}
-        ok -> ok
+        {:refused, conn, status, payload, what} ->
+          {:refused, close_after(conn), status, payload, what}
+
+        ok ->
+          ok
       end
     end
 
@@ -972,7 +1006,8 @@ if Code.ensure_loaded?(Plug) do
 
           {:error, reason} ->
             {:refused, conn, 400,
-             error(nil, -32_700, "Could not read request body: #{read_error(reason)}")}
+             error(nil, -32_700, "Could not read request body: #{read_error(reason)}"),
+             %{class: :read_failed}}
         end
       end
     end
@@ -1141,16 +1176,19 @@ if Code.ensure_loaded?(Plug) do
     defp piece_length(false, _size), do: -1
 
     defp too_large(conn) do
-      {:refused, conn, 413, error(nil, -32_600, "Request body exceeds #{@max_body_bytes} bytes")}
+      {:refused, conn, 413, error(nil, -32_600, "Request body exceeds #{@max_body_bytes} bytes"),
+       %{class: :body_size}}
     end
 
     defp timed_out(conn, read_timeout) do
       {:refused, conn, 408,
-       error(nil, -32_600, "Request body not received within #{read_timeout} ms")}
+       error(nil, -32_600, "Request body not received within #{read_timeout} ms"),
+       %{class: :read_timeout}}
     end
 
     defp decode(conn, "", _opts) do
-      {:refused, conn, 400, error(nil, -32_700, "Parse error: empty body")}
+      {:refused, conn, 400, error(nil, -32_700, "Parse error: empty body"),
+       %{class: :not_json, bytes: 0}}
     end
 
     # `BeamMCP.JSON.decode/2` bounds the nesting, the numbers and the values before the decoder
@@ -1167,8 +1205,13 @@ if Code.ensure_loaded?(Plug) do
       end
 
       case BeamMCP.JSON.decode(body, max) do
-        {:error, reason} -> {:refused, conn, refused_status(reason), refusal(reason)}
-        {:ok, message} -> decoded(conn, message)
+        {:error, reason} ->
+          {:refused, conn, refused_status(reason), refusal(reason),
+           %{class: BeamMCP.Refusal.class(reason), bytes: byte_size(body)}}
+
+        {:ok, message} ->
+          with {:refused, conn, status, payload, what} <- decoded(conn, message),
+               do: {:refused, conn, status, payload, Map.put(what, :bytes, byte_size(body))}
       end
     end
 
@@ -1179,14 +1222,16 @@ if Code.ensure_loaded?(Plug) do
         # those answers with the message's id, and what is not an id is not handed back.
         %{"id" => id} when not (is_binary(id) or is_integer(id)) ->
           {:refused, conn, 400,
-           error(nil, -32_600, "Invalid Request: id must be a string or an integer")}
+           error(nil, -32_600, "Invalid Request: id must be a string or an integer"),
+           %{class: :id}}
 
         %{} ->
           {:ok, conn, message}
 
         other ->
           {:refused, conn, 400,
-           error(nil, -32_600, "Expected a JSON object, got #{BeamMCP.JSON.type_of(other)}")}
+           error(nil, -32_600, "Expected a JSON object, got #{BeamMCP.JSON.type_of(other)}"),
+           %{class: :not_json}}
       end
     end
 

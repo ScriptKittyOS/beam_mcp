@@ -134,7 +134,8 @@ defmodule BeamMCP.Transport.Stdio do
     validate_server!(server)
 
     byte_exact!()
-    loop(server, server.new(server_opts), values(Keyword.get(server_opts, :catalog)))
+    name = BeamMCP.Refusal.server_name(server_opts)
+    loop(server, server.new(server_opts), values(Keyword.get(server_opts, :catalog)), name)
   end
 
   # The wire is bytes, and the device is made to move them unchanged before the first read.
@@ -192,21 +193,23 @@ defmodule BeamMCP.Transport.Stdio do
 
   # Through `server` and no literal: a call naming BeamMCP.Server in this loop would serve the
   # default whatever the host passed, and a census over the transports refuses one.
-  defp loop(server, state, max) do
+  defp loop(server, state, max, name) do
     case read_message(max) do
       :eof ->
         :ok
 
       {:ok, message} ->
-        case serve(server, state, message) do
-          {:cont, next_state} -> loop(server, next_state, max)
+        case serve(server, state, message, name) do
+          {:cont, next_state} -> loop(server, next_state, max, name)
           :stop -> :ok
         end
 
       # A frame this reader placed to its last byte and will not serve.
       {:error, reason} ->
-        write_message(refusal(reason))
-        loop(server, state, max)
+        answer = refusal(reason)
+        refused(BeamMCP.Refusal.class(reason), answer, name)
+        write_message(answer)
+        loop(server, state, max, name)
 
       # Something this reader cannot place. It is answered, and nothing after it is served:
       # any next read would frame the rest by a guess. The stop is the input's, not the
@@ -216,7 +219,9 @@ defmodule BeamMCP.Transport.Stdio do
       # a later run finds nothing. (The 1.0.2 candidate kept a mark per group leader instead:
       # a run under another one did not find it, and it stayed for the node's life.)
       {:halt, reason} ->
-        write_message(stopped(refusal(reason)))
+        answer = refusal(reason)
+        refused(BeamMCP.Refusal.class(reason), answer, name)
+        write_message(stopped(answer))
 
         report(
           "standard input could not be framed (#{cause(reason)}); " <>
@@ -226,6 +231,12 @@ defmodule BeamMCP.Transport.Stdio do
         drop_rest()
     end
   end
+
+  # The one event for a refusal (BeamMCP.Refusal); a host fault is logged as one, and is not.
+  defp refused(:host_fault, _answer, _name), do: :ok
+
+  defp refused(class, %{"error" => %{"code" => code}}, name),
+    do: BeamMCP.Refusal.emit(class, %{transport: :stdio, server_name: name, code: code})
 
   defp stopped(%{"error" => %{"message" => message} = error} = answer),
     do: %{answer | "error" => %{error | "message" => message <> "; reading stops here"}}
@@ -250,12 +261,14 @@ defmodule BeamMCP.Transport.Stdio do
   # An id is a string or an integer (the rule and its reasons are on the core's first clause
   # for a message). Refused here as well, so that no path of this loop, the fault path below
   # included, answers with a value that is not an id.
-  defp serve(_server, state, %{"id" => id}) when not (is_binary(id) or is_integer(id)) do
-    write_message(error(nil, -32_600, "Invalid Request: id must be a string or an integer"))
+  defp serve(_server, state, %{"id" => id}, name) when not (is_binary(id) or is_integer(id)) do
+    answer = error(nil, -32_600, "Invalid Request: id must be a string or an integer")
+    refused(:id, answer, name)
+    write_message(answer)
     {:cont, state}
   end
 
-  defp serve(server, state, %{} = message) do
+  defp serve(server, state, %{} = message, _name) do
     {next_state, response} = answer(server, state, message)
 
     cond do
@@ -281,11 +294,10 @@ defmodule BeamMCP.Transport.Stdio do
     if server.shutdown?(next_state), do: :stop, else: {:cont, next_state}
   end
 
-  defp serve(_server, state, other) do
-    write_message(
-      error(nil, -32_600, "Expected a JSON object, got #{BeamMCP.JSON.type_of(other)}")
-    )
-
+  defp serve(_server, state, other, name) do
+    answer = error(nil, -32_600, "Expected a JSON object, got #{BeamMCP.JSON.type_of(other)}")
+    refused(:not_json, answer, name)
+    write_message(answer)
     {:cont, state}
   end
 

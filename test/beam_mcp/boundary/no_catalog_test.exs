@@ -132,7 +132,7 @@ defmodule BeamMCP.Boundary.NoCatalogTest do
              {{BeamMCP.Transport.HTTP, :answer, 2}, :new, 1},
              {{BeamMCP.Transport.Stdio, :answer, 3}, :handle_message, 2},
              {{BeamMCP.Transport.Stdio, :run, 1}, :new, 1},
-             {{BeamMCP.Transport.Stdio, :serve, 3}, :shutdown?, 1}
+             {{BeamMCP.Transport.Stdio, :serve, 4}, :shutdown?, 1}
            ],
            "calls through a variable module:\n  " <> Enum.map_join(named, "\n  ", &inspect/1)
 

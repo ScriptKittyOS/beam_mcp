@@ -66,6 +66,16 @@ All notable changes to this project are documented here. The format follows
   server module above the core that serves tools its `:catalog` does not list, which now
   admit 16,384 values a request.
 
+- **Every refusal emits one `:telemetry` event, `[:beam_mcp, :request, :refused]`.** Its
+  metadata names the class (`:body_size`, `:depth`, `:value_count`, `:number_length`,
+  `:duplicate_key`, `:not_json`, `:framing`, `:content_type`, `:content_coding`, `:origin`,
+  `:method`, `:header`, `:authorize`, `:read_timeout`, `:read_failed`, `:id`, `:arguments`,
+  `:pattern_cost`), the transport, the server's name and the codes answered; its measurements
+  are times and, once the body is read, its size. No byte the client sent is in it. The classes
+  are an open set: a minor may add one, and a handler should expect a class it does not know. A
+  fault in the host's code is not a refusal and emits none. The contract is
+  `docs/telemetry.md`.
+
 ### Changed
 
 - **`tools/advisory_watch.exs` prints an entry it sets aside, rather than dropping it.** An
