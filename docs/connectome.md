@@ -209,7 +209,7 @@ signature; which of the three a consumer accepts is the consumer's policy.
 
 | scheme | the signature scheme a host asserts beside a signature; not in the bytes, not verified here |
 | -- | -- |
-| `:ed25519` | Ed25519 (RFC 8032): the scheme the released signer package `beam_mcp_signer` implements, through OTP's `:crypto` |
+| `:ed25519` | Ed25519 (RFC 8032): the first scheme the signer package `beam_mcp_signer` implemented, through OTP's `:crypto`; kept, and not recommended for new use (CNSA 2.0 lists no EdDSA; `:mldsa87`, and `:ecdsa_p384_sha384` where a classical signature is needed) |
 | `:ecdsa_p384_sha384` | ECDSA over P-384 with SHA-384: one name for curve and digest together, since a verifier needs both and OTP has no single atom for the pair; the curve CNSA 1.0 permits, so a host under that policy asserts this one |
 | `:mldsa87` | ML-DSA-87 (FIPS 204): OTP's own atom (`:crypto`'s `mldsa()` type); OTP signs with it only where the runtime's OpenSSL provides the algorithm, and on OpenSSL 3.0 it is absent from `:crypto.supports(:public_keys)` |
 
