@@ -96,7 +96,13 @@ jobs:
       # local thresholds, never enforced -- the draw overlaps the ceiling there (tools/gate.sh).
       # GATE_AUDIT=require: the dependency audit must reach the registry here; an answer from
       # hex's cache is a failure in CI, where a stale pass would be taken for a fresh one.
+      # PUBLICATION_TERMS: terms kept outside the tree (tools/kept_terms.sh), from a repository
+      # secret. A fork's pull request is given no secrets, so only there may they be missing;
+      # everywhere else an empty secret fails the gate rather than passing it unchecked.
       - run: PQ_TLS_REQUIRED=${{ matrix.pq }} GATE_LEG=${{ matrix.leg }} GATE_BENCH=record GATE_AUDIT=require ./tools/gate.sh
+        env:
+          PUBLICATION_TERMS: ${{ secrets.PUBLICATION_TERMS }}
+          PUBLICATION_TERMS_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '1' || '' }}
 
   # The pull-request body, read from the event and held to the same terms as the commit
   # messages (tools/text_terms.sh) -- the one public surface a person writes last, which no
@@ -111,17 +117,20 @@ jobs:
       - name: the body names no trailer, session, board id or consumer
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
+          PUBLICATION_TERMS: ${{ secrets.PUBLICATION_TERMS }}
+          PUBLICATION_TERMS_REQUIRED: ${{ github.event.pull_request.head.repo.full_name == github.repository && '1' || '' }}
         run: |
           set -uo pipefail
           printf '%s\n' "$PR_BODY" > body.txt
           echo "body: $(wc -l < body.txt) line(s)"
-          if hits=$(bash tools/text_terms.sh < body.txt); then
-            echo "pass: the body names no trailer, session, board id or consumer"
-          else
-            echo "FAIL: the body carries a term the gate refuses in commit messages:"
-            printf '%s\n' "$hits" | sed 's/^/  /'
-            exit 1
-          fi
+          hits=$(bash tools/text_terms.sh < body.txt); rc=$?
+          case "$rc" in
+            0) echo "pass: the body names no trailer, session, board id or consumer" ;;
+            1) echo "FAIL: the body carries a term the gate refuses in commit messages:"
+               printf '%s\n' "$hits" | sed 's/^/  /'
+               exit 1 ;;
+            *) echo "FAIL: the body could not be checked (tools/text_terms.sh exit $rc)"; exit 1 ;;
+          esac
 
   summary:
     name: Gate - quality gate
