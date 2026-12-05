@@ -747,6 +747,38 @@ defmodule BeamMCP.ThreatModelTest do
     end
   end
 
+  describe "a quantum adversary" do
+    test "each row of the section cites a live test, and the assurance case and provenance point to it" do
+      [_, section] = String.split(page(), "## A quantum adversary\n", parts: 2)
+      [section | _] = String.split(section, "\n## ", parts: 2)
+
+      rows =
+        section
+        |> String.split("\n")
+        |> Enum.filter(&String.starts_with?(&1, "| "))
+        |> Enum.drop(1)
+
+      assert Enum.map(rows, fn row -> row |> String.split("|") |> Enum.at(1) |> String.trim() end) ==
+               [
+                 "The HTTP transport's traffic",
+                 "The server's identity in that handshake",
+                 "A release of this package",
+                 "A connectome signature a host makes",
+                 "The canonical digest"
+               ]
+
+      for row <- rows do
+        assert [_ | _] = cited = BeamMCP.Boundary.citations(row), "a row cites no test: #{row}"
+        assert Enum.all?(cited, fn {_path, names} -> names != [] end)
+        assert BeamMCP.Boundary.citation_defects(row, @root) == []
+      end
+
+      for doc <- ["docs/assurance-case.md", "docs/provenance.md"] do
+        assert @root |> Path.join(doc) |> File.read!() =~ ~s("A quantum adversary"), doc
+      end
+    end
+  end
+
   describe "the stdio frame bounds at their edges" do
     test "a line of exactly 1 MiB is admitted, one byte more is refused, and the message says exceeds" do
       pad = fn n ->
