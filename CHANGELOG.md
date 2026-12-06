@@ -23,6 +23,15 @@ All notable changes to this project are documented here. The format follows
 
   Each row says what holds and how far, and cites the test behind it, which the threat-model
   census holds to the tree. The assurance case and `docs/provenance.md` point to the section.
+
+- **`{BeamMCP.Catalog, catalog: MyApp.Catalog}` checks a catalog when a supervision tree
+  starts.** `BeamMCP.Catalog.child_spec/1` calls `BeamMCP.Catalog.validate/2` once and keeps no
+  process. A catalog it refuses fails the tree's start with `{:invalid_catalog, catalog,
+  reason}`. The HTTP transport checks only that the catalog exports `capabilities/0` (its
+  initialisation may run at the host's compile time), so until now an HTTP host learnt of a
+  refused catalog from a `500` on every request. `UPGRADING.md` corrects its `1.0.2` row, which
+  said both transports refuse such a catalog at startup.
+
 - **The connectome surface keeps the declared graph it built.**
   `BeamMCP.Connectome.Surface.read/2` and `call/2` keep the declared graph, its bytes and its
   hash after a build, and answer later reads from it until what it was built from changes: the

@@ -12,6 +12,7 @@
 BeamMCP.Catalog callback capabilities/0
 BeamMCP.Catalog callback get_prompt/2
 BeamMCP.Catalog callback read_resource/1
+BeamMCP.Catalog function child_spec/1 since=Unreleased
 BeamMCP.Catalog function fetch/2
 BeamMCP.Catalog function fetch_prompt/2
 BeamMCP.Catalog function prompts/1

@@ -610,7 +610,8 @@ defmodule BeamMCP.Catalog do
   default initialisation is the host's **compile** time and a catalog reading config or ETS
   there would fail for a correct host. That transport checks the export and leaves the shape to
   `BeamMCP.Server.new/1`. (The transport's `init` callback is not linked here: it is a hidden
-  callback, and a doc reference to it is a broken link rather than a useful one.)
+  callback, and a doc reference to it is a broken link rather than a useful one.) An HTTP host
+  that wants the check at startup puts `child_spec/1` in its supervision tree.
   """
   @spec validate(module()) :: :ok | {:error, String.t()}
   def validate(catalog), do: validate(catalog, [])
@@ -635,6 +636,61 @@ defmodule BeamMCP.Catalog do
   end
 
   def validate(other, _opts), do: {:error, "expected a module, got: #{inspect(other)}"}
+
+  @doc """
+  A child for the host's supervision tree that checks a catalog when the tree starts.
+
+      children = [
+        {BeamMCP.Catalog, catalog: MyApp.Catalog},
+        {Bandit, plug: {BeamMCP.Transport.HTTP, catalog: MyApp.Catalog, ...}, port: 4000}
+      ]
+
+  It calls `validate/2` once, as the supervisor starts its children, and keeps no process. A
+  catalog `validate/2` accepts starts nothing (`:ignore`). One it refuses fails the
+  supervisor's start, so the host does not come up, with
+  `{:invalid_catalog, catalog, reason}` in the start error and `reason` the sentence
+  `validate/2` gives.
+
+  `BeamMCP.Server.new/1`, and with it the stdio transport, refuses such a catalog when it
+  starts. The HTTP transport checks only that the module exports `capabilities/0`, because
+  Plug may initialise it at the host's compile time (see `validate/1`). Its requests then
+  answer `500` / `-32603`. This child is how an HTTP host refuses the catalog at startup
+  instead. Place it before the transport, and after any child whose state `capabilities/0`
+  reads.
+
+  Options: `:catalog`, the module (required), and `:pattern_dialect`, as `validate/2` takes it.
+  Pass the dialect the transport is given. Any other option raises `ArgumentError`, as a
+  missing catalog or an unknown dialect does, when the child spec is built.
+  """
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
+  def child_spec(opts) when is_list(opts) do
+    {catalog, rest} = Keyword.pop(opts, :catalog)
+
+    case Keyword.keys(rest) -- [:pattern_dialect] do
+      [] -> :ok
+      unknown -> raise ArgumentError, "unknown option(s) for BeamMCP.Catalog: #{inspect(unknown)}"
+    end
+
+    unless is_atom(catalog) and not is_nil(catalog) and catalog not in [true, false] do
+      raise ArgumentError, "BeamMCP.Catalog requires :catalog, a module; got: #{inspect(catalog)}"
+    end
+
+    _ = BeamMCP.Schema.dialect!(rest)
+
+    %{
+      id: {__MODULE__, catalog},
+      start: {__MODULE__, :check_at_start, [catalog, rest]},
+      restart: :temporary
+    }
+  end
+
+  @doc false
+  def check_at_start(catalog, opts) do
+    case validate(catalog, opts) do
+      :ok -> :ignore
+      {:error, reason} -> {:error, {:invalid_catalog, catalog, reason}}
+    end
+  end
 
   defp validate_shape(catalog, dialect) do
     case catalog.capabilities() do
