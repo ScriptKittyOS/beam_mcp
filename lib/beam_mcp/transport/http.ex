@@ -204,6 +204,13 @@ if Code.ensure_loaded?(Plug) do
 
     The specification says a locally-running server **SHOULD** bind to localhost rather than
     all interfaces. That is the host's `Bandit` option above; this module cannot enforce it.
+
+    This module's initialisation checks that the catalog exports
+    `c:BeamMCP.Catalog.capabilities/0` and does not call it: Plug may run it at the host's
+    compile time. A catalog `BeamMCP.Server.new/1` refuses is answered `500` / `-32603` on
+    every request. To refuse it at startup, put
+    `{BeamMCP.Catalog, catalog: MyApp.Catalog}` before this server in the supervision tree
+    (`BeamMCP.Catalog.child_spec/1`).
     """
 
     @behaviour Plug

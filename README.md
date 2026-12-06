@@ -329,6 +329,23 @@ defmodule MyApp.Router do
 end
 ```
 
+**The catalog is checked at startup only if you ask.** The Plug's initialisation checks that
+the catalog module exports `capabilities/0` and does not call it, because under `forward` (and
+any `Plug.Builder` pipeline) it runs at your compile time. A catalog `BeamMCP.Server.new/1`
+refuses, such as a tool whose `pattern` ECMA-262 does not read or two tools with one name, is
+then answered `500` on every request. To refuse it when your application starts instead, put
+the check before the server in your supervision tree:
+
+```elixir
+children = [
+  {BeamMCP.Catalog, catalog: MyApp.Catalog},
+  {Bandit, plug: {BeamMCP.Transport.HTTP, catalog: MyApp.Catalog, ...}, port: 4000}
+]
+```
+
+It keeps no process. A catalog it refuses stops the start, with the reason. Pass it the same
+`pattern_dialect:` you pass the transport.
+
 **`authorize` and `allowed_origins` are required and have no defaults.** Omit either and the Plug
 raises when it is initialised: at start, not on the first request.
 
