@@ -150,6 +150,29 @@ defmodule BeamMCP.PatternDialectTest do
     end
   end
 
+  # A class holding a property is written as one class of the library's, as a plain class is,
+  # not as a group: a repeated group holds memory for each repetition, and 1.0.2 served these
+  # at any length the body allows.
+  test "a repeated property or class holding one is served at any length, as a plain class is" do
+    letters = String.duplicate("a", 200_000)
+    marks = String.duplicate("!", 200_000)
+
+    for {pattern, string} <- [
+          {"^\\p{L}*$", letters},
+          {"^\\P{L}*$", marks},
+          {"^[\\p{L}\\d]*$", letters},
+          {"^[^\\p{N}]*$", letters},
+          {"^[^\\p{L}a-z]+$", marks},
+          {"^\\p{Script=Latin}{1,65535}$", String.duplicate("a", 65_535)}
+        ] do
+      assert matches?(pattern, string), pattern
+      assert matches?(pattern, string, pattern_dialect: :pcre), pattern
+    end
+
+    refute matches?("^[^\\p{L}a-z]+$", "!a")
+    refute matches?("^[\\p{L}\\d]*$", "a!")
+  end
+
   test "the dialect is :ecma or :pcre, and anything else raises" do
     for opts <- [[pattern_dialect: :ecma262], [pattern_dialect: "pcre"], [pattern_dialect: nil]] do
       assert_raise ArgumentError, ~r/pattern_dialect must be :ecma or :pcre/, fn ->
