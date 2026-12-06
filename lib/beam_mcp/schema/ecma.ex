@@ -961,36 +961,29 @@ defmodule BeamMCP.Schema.ECMA do
   defp emit({:set, :any_of, ranges, []}), do: class_text(ranges)
   defp emit({:set, :none_of, ranges, []}), do: class_text(complement(ranges))
 
-  defp emit({:set, :any_of, ranges, props}) do
-    parts =
-      if(ranges == [], do: [], else: [class_text(ranges)]) ++ Enum.map(props, &property_text/1)
+  # A class holding a property is one class of the library's, `\\p{...}` inside it as outside,
+  # so it matches one code point as the class does and, repeated, holds no memory for each
+  # repetition (a group does: `(?:\\p{L})*` met the frame bound where `\\p{L}*` does not). A
+  # negated one matches any code point in neither: under UTF the library's subject holds no
+  # surrogate, so the complement is ECMA-262's.
+  defp emit({:set, :any_of, ranges, props}),
+    do: ["[", range_text(ranges), Enum.map(props, &property_text/1), "]"]
 
-    ["(?:", Enum.intersperse(parts, "|"), ")"]
-  end
-
-  defp emit({:set, :none_of, ranges, props}) do
-    [
-      "(?:",
-      Enum.map(props, &["(?!", property_text(&1), ")"]),
-      class_text(complement(ranges)),
-      ")"
-    ]
-  end
+  defp emit({:set, :none_of, ranges, props}),
+    do: ["[^", range_text(ranges), Enum.map(props, &property_text/1), "]"]
 
   defp property_text({true, name}), do: ["\\p{", name, "}"]
   defp property_text({false, name}), do: ["\\P{", name, "}"]
 
   defp class_text([]), do: "(?:(?!))"
 
-  defp class_text(ranges) do
-    [
-      "[",
-      Enum.map(ranges, fn
-        {a, a} -> code_point(a)
-        {a, b} -> [code_point(a), "-", code_point(b)]
-      end),
-      "]"
-    ]
+  defp class_text(ranges), do: ["[", range_text(ranges), "]"]
+
+  defp range_text(ranges) do
+    Enum.map(ranges, fn
+      {a, a} -> code_point(a)
+      {a, b} -> [code_point(a), "-", code_point(b)]
+    end)
   end
 
   defp code_point(c), do: ["\\x{", Integer.to_string(c, 16), "}"]
