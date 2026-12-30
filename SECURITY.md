@@ -17,8 +17,9 @@ expected and what happened. A failing test is welcome and never required.
 
 ## What this project can commit to
 
-This package is maintained by **one person**, and the commitment is written to be one that can
-be kept rather than one that sounds reassuring:
+**One maintainer** answers security reports and decides what is done about them. Three more people
+hold access, so the project can go on without that maintainer (`docs/succession.md`). The
+commitment is written to be one that can be kept rather than one that sounds reassuring:
 
 - **Acknowledgement within 7 days.** If you have heard nothing after 7 days, assume the report
   did not arrive and open a public issue saying only that you are waiting on a security
@@ -29,8 +30,8 @@ be kept rather than one that sounds reassuring:
   instead of being left waiting.
 - **Credit in the advisory and the changelog**, unless you ask otherwise.
 
-There is no paid bounty, and no guaranteed fix deadline. A single maintainer cannot honestly
-promise a 24-hour turnaround, so this policy does not.
+There is no paid bounty, and no guaranteed fix deadline. One person answering reports
+cannot honestly promise a 24-hour turnaround, so this policy does not.
 
 This policy is a maintainer's commitment and claims no regulatory status: it does not assert
 that the package, its author or its distribution meets any statutory scheme's definition of a
@@ -157,5 +158,5 @@ and 1.15.0), and `0.11.0` requires `~> 1.15`. A host still on `0.10.x` should ta
 (`0.10.0` and earlier carry the defects its CHANGELOG entry lists) and raise its own `Bandit`
 requirement to `~> 1.15`, which `0.10.1`'s `~> 1.5` admits.
 
-This table names what a single maintainer can actually keep. Read it with the acknowledgement
+This table names what one deciding maintainer can actually keep. Read it with the acknowledgement
 and assessment windows above, which are the commitments that matter more.
