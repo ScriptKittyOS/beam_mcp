@@ -87,9 +87,9 @@ changes, and not before.
    rule, the gate, the signoff tool. A successor who keeps running `tools/gate.sh` and reading
    the CHANGELOG's rules inherits the package's promises intact; the private records would
    help and are not required.
-5. **The security intake**: the address in `SECURITY.md` is the maintainer's; a successor
-   replaces it in the same commit that adds their name to `CODEOWNERS`, and says so in the
-   CHANGELOG.
+5. **The security intake**: `SECURITY.md` names the organization's address, which the maintainer
+   reads. A successor takes it over, or replaces it in the same commit that adds their name to
+   `CODEOWNERS`, and says so in the CHANGELOG.
 
 ## What a consumer should conclude
 

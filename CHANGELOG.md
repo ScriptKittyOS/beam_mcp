@@ -277,6 +277,12 @@ All notable changes to this project are documented here. The format follows
   go through the private advisory form. They named the maintainer's own address. The form is still
   the first choice.
 
+### Changed: who is asked to review
+
+- `CODEOWNERS` names `minitru` beside the maintainer for every path, so GitHub asks both to review
+  each pull request. `docs/governance.md` says so, and `docs/succession.md` names the security
+  address as the organization's.
+
 ## [1.0.2] - 2026-12-03
 
 ### Fixed

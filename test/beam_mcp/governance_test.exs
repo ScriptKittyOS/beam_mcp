@@ -15,8 +15,9 @@ defmodule BeamMCP.GovernanceTest do
 
   @workflows Path.wildcard(".github/workflows/*.yml") |> Enum.sort()
   @owner_login "HackTuah"
+  @reviewer_login "minitru"
 
-  test "CODEOWNERS names the maintainer for every path, and the maintainer is the merger of record" do
+  test "CODEOWNERS names the maintainer and the reviewer for every path" do
     assert File.exists?("CODEOWNERS")
 
     lines =
@@ -24,7 +25,8 @@ defmodule BeamMCP.GovernanceTest do
       |> String.split("\n", trim: true)
       |> Enum.reject(&String.starts_with?(&1, "#"))
 
-    assert ["* @" <> @owner_login] = lines
+    assert lines == ["* @#{@owner_login} @#{@reviewer_login}"]
+    assert File.read!("docs/governance.md") =~ "`#{@reviewer_login}`"
   end
 
   test "the governance and succession pages exist, ship, and are documented" do

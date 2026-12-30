@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Sudo Apt Holdings LLC
 # SPDX-License-Identifier: Apache-2.0
 #
-# One maintainer, every path. What this file can and cannot do is docs/governance.md's.
-* @HackTuah
+# The maintainer and the reviewer, every path: both are asked to review each pull request.
+# What this file can and cannot do is docs/governance.md's.
+* @HackTuah @minitru
