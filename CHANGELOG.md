@@ -271,6 +271,12 @@ All notable changes to this project are documented here. The format follows
   transport on `Bandit` should take `hpax` 1.1.1.
 - This repository's own lock moves `plug` 1.20.4 to 1.21.0 and `hpax` 1.1.0 to 1.1.1.
 
+### Changed: the security contact
+
+- `SECURITY.md` and `CODE_OF_CONDUCT.md` name `security@scriptkittyos.com` for a report that cannot
+  go through the private advisory form. They named the maintainer's own address. The form is still
+  the first choice.
+
 ## [1.0.2] - 2026-12-03
 
 ### Fixed
