@@ -13,7 +13,8 @@ the parts a larger project would have and this one does not.
 
 **One maintainer.** The repository `ScriptKittyOS/beam_mcp` is owned by the ScriptKittyOS
 organization; its one administrator is the maintainer, who is also the Hex package's owner
-and the address `SECURITY.md` names. `CODEOWNERS` names that login for every path. There is
+and reads the address `SECURITY.md` names. `CODEOWNERS` names that login and `minitru` for every
+path, so GitHub asks both to review each pull request; the ruleset requires no approval. There is
 no steering group and no vote: a decision is the maintainer's, recorded in the tree (a
 CHANGELOG entry, a page, a test) or it was not made. From 2026-09-23 pull requests are
 reviewed by `znmead`, who knows the code, as well as by the maintainer. **For continuity**, two
