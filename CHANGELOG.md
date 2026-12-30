@@ -260,6 +260,17 @@ All notable changes to this project are documented here. The format follows
   tracked and staged changes, written through a copy of the index. Nothing in the package
   changes.
 
+### Security: `plug` 1.21.0 and `hpax` 1.1.1
+
+- `plug` 1.20.4 carries EEF-CVE-2026-130409, in `Plug.Conn.Query`, EEF-CVE-2026-135639, in
+  `Plug.Parsers.MULTIPART` (both fixed in 1.20.5), and EEF-CVE-2026-155471, in `Plug.Upload`
+  (fixed in 1.21.0). This package calls none of them, so its `plug` requirement is unchanged. A
+  host that uses them should take `plug` 1.21.0.
+- `hpax` 1.1.0 carries EEF-CVE-2026-129527, EEF-CVE-2026-139970 and EEF-CVE-2026-144493, fixed
+  in 1.1.1. This package does not call it; `Bandit` does, for HTTP/2, so a host that serves this
+  transport on `Bandit` should take `hpax` 1.1.1.
+- This repository's own lock moves `plug` 1.20.4 to 1.21.0 and `hpax` 1.1.0 to 1.1.1.
+
 ## [1.0.2] - 2026-12-03
 
 ### Fixed
