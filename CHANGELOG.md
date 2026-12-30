@@ -283,6 +283,13 @@ All notable changes to this project are documented here. The format follows
   each pull request. `docs/governance.md` says so, and `docs/succession.md` names the security
   address as the organization's.
 
+### Changed: who holds access
+
+- `docs/governance.md` and `docs/succession.md` name `minitru` beside `znmead` and Mike Hostetler:
+  three people hold the Maintain role here and on `beam_mcp_signer`. The bus factor stays two.
+- `SECURITY.md` said one person maintains the package. It now says one maintainer answers reports
+  and decides, and three more hold access. No commitment in it changes.
+
 ## [1.0.2] - 2026-12-03
 
 ### Fixed

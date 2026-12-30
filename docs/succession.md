@@ -20,15 +20,17 @@ key that signs release tags (`docs/provenance.md`). The package itself signs no 
 the tag key is the only personal key, and a successor signs with their own rather than
 inheriting it. **Access is no longer held by one person alone**: see the next section.
 
-## Two people with access
+## Three people with access
 
-From 2026-09-23 the project can go on within a week if the maintainer cannot, through two
-people:
+The project can go on within a week if the maintainer cannot, through three people, two of them
+since 2026-09-23:
 
 - **`znmead`** holds the **Maintain** role on this repository: he can triage, label and close
   issues, rebase-merge a pull request once the ruleset's required checks are green (the ruleset
   requires no approving review), and push a release tag, which runs
   `.github/workflows/provenance.yml`.
+- **`minitru`** holds the same **Maintain** role here (read from the repository's access list on
+  2026-12-30) and is asked to review every pull request.
 - **Mike Hostetler** (`mikehostetler` on GitHub and hex.pm) holds the same **Maintain** role
   here, and **maintainer** ownership of `beam_mcp` on hex.pm: he can publish a release, from the
   tag with `tools/release_tarball.sh` and `--publish`, and retire one. He alone can therefore
@@ -38,14 +40,14 @@ The organization requires two-factor authentication with secure methods only (an
 authenticator app, a security key or a passkey; not SMS) for everyone who can change the
 repository.
 
-Both hold the same on `beam_mcp_signer`. A release tag they sign is signed with their own
+All three hold the same role on `beam_mcp_signer`. A release tag they sign is signed with their own
 OpenPGP key, and the first such tag is announced in the CHANGELOG with its fingerprint, as
 `docs/provenance.md` says of any change of key.
 
 What their access does not reach, stated so it is not assumed: the repository's settings and
 ruleset, adding collaborators, and adding owners on hex.pm stay with the maintainer (the
 organization's owner, the package's `full` owner), and so does the security intake
-`SECURITY.md` names. If the maintainer's account were lost for good, the two of them keep
+`SECURITY.md` names. If the maintainer's account were lost for good, the three of them keep
 issues, merges and releases going, and extending access to anyone else goes through GitHub
 Support and hex.pm's support process.
 

@@ -17,10 +17,10 @@ and reads the address `SECURITY.md` names. `CODEOWNERS` names that login and `mi
 path, so GitHub asks both to review each pull request; the ruleset requires no approval. There is
 no steering group and no vote: a decision is the maintainer's, recorded in the tree (a
 CHANGELOG entry, a page, a test) or it was not made. From 2026-09-23 pull requests are
-reviewed by `znmead`, who knows the code, as well as by the maintainer. **For continuity**, two
-people hold access: `znmead` and Mike Hostetler the Maintain role here, and Mike maintainer
-ownership on hex.pm, so issues, merges and releases can go on without the maintainer; neither
-decides anything while the maintainer can. The **bus factor is two**: the maintainer and
+reviewed by `znmead`, who knows the code, as well as by the maintainer. **For continuity**, three
+people hold access: `znmead`, `minitru` and Mike Hostetler the Maintain role here, and Mike
+maintainer ownership on hex.pm, so issues, merges and releases can go on without the maintainer;
+none of them decides anything while the maintainer can. The **bus factor is two**: the maintainer and
 `znmead` both know the code; `docs/succession.md` says what that means, what the access covers,
 and what a successor would need.
 
