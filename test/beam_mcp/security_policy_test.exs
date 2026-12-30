@@ -20,7 +20,7 @@ defmodule BeamMCP.SecurityPolicyTest do
   end
 
   test "a report that cannot use the form has an address, and the policy ships with the package" do
-    assert @policy =~ "ayla@scriptkittyos.com"
+    assert @policy =~ "security@scriptkittyos.com"
     assert "SECURITY.md" in Mix.Project.config()[:package][:files]
     assert "SECURITY.md" in Mix.Project.config()[:docs][:extras]
     # ...and in the Policy group of the sidebar, where a hexdocs reader looks (G-074).
